@@ -38,9 +38,22 @@ data class TransactionOccurrence(
     val sourceTransactionId: Long = transaction.id,
 )
 
+enum class GroupingPeriod {
+    WEEK,
+    MONTH,
+    YEAR,
+}
+
+data class TransactionGrouping(
+    val transactionId: Long,
+    val period: GroupingPeriod,
+)
+
 data class FeedEntry(
     val occurrence: TransactionOccurrence?,
     val balance: Double,
+    val groupedOccurrences: List<TransactionOccurrence> = emptyList(),
+    val groupingPeriod: GroupingPeriod? = null,
 )
 
 enum class EditMode {

@@ -38,12 +38,13 @@ class BudgetDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             )
             """.trimIndent(),
         )
+        createGroupingsTable(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        db.execSQL("DROP TABLE IF EXISTS occurrence_overrides")
-        db.execSQL("DROP TABLE IF EXISTS transactions")
-        onCreate(db)
+        if (oldVersion < 2) {
+            createGroupingsTable(db)
+        }
     }
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -112,6 +113,27 @@ class BudgetDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         }
     }
 
+    fun getGroupings(): List<TransactionGrouping> = readableDatabase.query(
+        "transaction_groupings",
+        null,
+        null,
+        null,
+        null,
+        null,
+        "transaction_id ASC",
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) {
+                add(
+                    TransactionGrouping(
+                        transactionId = cursor.getLong(cursor.getColumnIndexOrThrow("transaction_id")),
+                        period = GroupingPeriod.valueOf(cursor.getString(cursor.getColumnIndexOrThrow("period"))),
+                    ),
+                )
+            }
+        }
+    }
+
     fun insertTransaction(transaction: BudgetTransaction): Long {
         return writableDatabase.insert("transactions", null, transactionValues(transaction))
     }
@@ -161,6 +183,35 @@ class BudgetDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         writableDatabase.delete("occurrence_overrides", "transaction_id = ?", arrayOf(transactionId.toString()))
     }
 
+    fun upsertGrouping(transactionId: Long, period: GroupingPeriod) {
+        val values = ContentValues().apply {
+            put("transaction_id", transactionId)
+            put("period", period.name)
+        }
+        writableDatabase.insertWithOnConflict(
+            "transaction_groupings",
+            null,
+            values,
+            SQLiteDatabase.CONFLICT_REPLACE,
+        )
+    }
+
+    fun deleteGrouping(transactionId: Long) {
+        writableDatabase.delete("transaction_groupings", "transaction_id = ?", arrayOf(transactionId.toString()))
+    }
+
+    private fun createGroupingsTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS transaction_groupings (
+                transaction_id INTEGER PRIMARY KEY,
+                period TEXT NOT NULL,
+                FOREIGN KEY(transaction_id) REFERENCES transactions(id) ON DELETE CASCADE
+            )
+            """.trimIndent(),
+        )
+    }
+
     private fun transactionValues(transaction: BudgetTransaction): ContentValues = ContentValues().apply {
         put("type", transaction.type.name)
         put("name", transaction.name)
@@ -177,6 +228,6 @@ class BudgetDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
     companion object {
         private const val DB_NAME = "papakopit.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
     }
 }

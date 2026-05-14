@@ -16,8 +16,10 @@ import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
 import java.text.NumberFormat
+import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
+import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -29,6 +31,7 @@ class MainActivity : Activity() {
 
     private var transactions = emptyList<BudgetTransaction>()
     private var overrides = emptyList<OccurrenceOverride>()
+    private var groupings = emptyList<TransactionGrouping>()
     private var entries = emptyList<FeedEntry>()
     private var currentEndDate = LocalDate.now().plusDays(30)
     private var searchQuery = ""
@@ -86,7 +89,7 @@ class MainActivity : Activity() {
                 entries.getOrNull(position)?.occurrence?.let(::showEditModeDialog)
             }
             setOnItemLongClickListener { _, _, position, _ ->
-                entries.getOrNull(position)?.occurrence?.let(::showDeleteModeDialog)
+                entries.getOrNull(position)?.let(::showGroupingDialog)
                 true
             }
             setOnScrollListener(object : AbsListView.OnScrollListener {
@@ -180,6 +183,7 @@ class MainActivity : Activity() {
     private fun reloadData() {
         transactions = database.getTransactions()
         overrides = database.getOverrides()
+        groupings = database.getGroupings()
         rebuildEntries()
     }
 
@@ -194,16 +198,77 @@ class MainActivity : Activity() {
         var balance = past.sumOf { signedAmount(it.transaction) }
         val future = OccurrenceCalculator.getOccurrencesInRange(transactions, today, currentEndDate, overrides)
         val feed = mutableListOf(FeedEntry(null, balance))
+        val groupingByTransactionId = groupings.associate { it.transactionId to it.period }
+        val visibleFutureEntries = buildFutureEntries(future, groupingByTransactionId)
 
-        for (occurrence in future) {
-            balance += signedAmount(occurrence.transaction)
-            if (searchQuery.isBlank() || occurrence.transaction.name.contains(searchQuery, ignoreCase = true)) {
-                feed += FeedEntry(occurrence, balance)
+        for (entry in visibleFutureEntries) {
+            balance += signedAmount(entry)
+            val name = entry.occurrence?.transaction?.name.orEmpty()
+            if (searchQuery.isBlank() || name.contains(searchQuery, ignoreCase = true)) {
+                feed += entry.copy(balance = balance)
             }
         }
 
         entries = feed
         adapter.notifyDataSetChanged()
+    }
+
+    private fun buildFutureEntries(
+        occurrences: List<TransactionOccurrence>,
+        groupingByTransactionId: Map<Long, GroupingPeriod>,
+    ): List<FeedEntry> {
+        val grouped = occurrences
+            .filter { groupingByTransactionId.containsKey(it.sourceTransactionId) }
+            .groupBy {
+                val period = groupingByTransactionId.getValue(it.sourceTransactionId)
+                GroupBucket(it.sourceTransactionId, period, bucketStart(it.date, period))
+            }
+            .map { (bucket, bucketOccurrences) -> groupedEntry(bucket.period, bucketOccurrences) }
+
+        val regular = occurrences
+            .filterNot { groupingByTransactionId.containsKey(it.sourceTransactionId) }
+            .map { FeedEntry(occurrence = it, balance = 0.0) }
+
+        return (regular + grouped).sortedWith(
+            compareBy<FeedEntry> { it.occurrence?.date ?: LocalDate.MAX }
+                .thenBy { it.occurrence?.transaction?.name.orEmpty() },
+        )
+    }
+
+    private fun groupedEntry(period: GroupingPeriod, occurrences: List<TransactionOccurrence>): FeedEntry {
+        val ordered = occurrences.sortedBy { it.date }
+        val first = ordered.first()
+        val signedTotal = ordered.sumOf { signedAmount(it.transaction) }
+        val type = if (signedTotal >= 0) TransactionType.INCOME else TransactionType.EXPENSE
+        val groupedTransaction = first.transaction.copy(
+            type = type,
+            amount = kotlin.math.abs(signedTotal),
+            startDate = first.date,
+            periodicity = Periodicity.NONE,
+            endDate = null,
+        )
+        return FeedEntry(
+            occurrence = TransactionOccurrence(groupedTransaction, first.date, first.sourceTransactionId),
+            balance = 0.0,
+            groupedOccurrences = ordered,
+            groupingPeriod = period,
+        )
+    }
+
+    private fun signedAmount(entry: FeedEntry): Double {
+        return if (entry.groupedOccurrences.isEmpty()) {
+            entry.occurrence?.transaction?.let(::signedAmount) ?: 0.0
+        } else {
+            entry.groupedOccurrences.sumOf { signedAmount(it.transaction) }
+        }
+    }
+
+    private fun bucketStart(date: LocalDate, period: GroupingPeriod): LocalDate {
+        return when (period) {
+            GroupingPeriod.WEEK -> date.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+            GroupingPeriod.MONTH -> date.withDayOfMonth(1)
+            GroupingPeriod.YEAR -> date.withDayOfYear(1)
+        }
     }
 
     private fun saveEditedTransaction(transaction: BudgetTransaction) {
@@ -270,6 +335,33 @@ class MainActivity : Activity() {
             .show()
     }
 
+    private fun showGroupingDialog(entry: FeedEntry) {
+        val occurrence = entry.occurrence ?: return
+        if (entry.groupingPeriod == null) {
+            AlertDialog.Builder(this)
+                .setTitle("Группировать")
+                .setItems(arrayOf("за неделю", "за месяц", "за год")) { _, which ->
+                    val period = when (which) {
+                        0 -> GroupingPeriod.WEEK
+                        1 -> GroupingPeriod.MONTH
+                        else -> GroupingPeriod.YEAR
+                    }
+                    database.upsertGrouping(occurrence.sourceTransactionId, period)
+                    reloadData()
+                }
+                .show()
+        } else {
+            AlertDialog.Builder(this)
+                .setTitle("Разгруппировать элементы?")
+                .setPositiveButton("Да") { _, _ ->
+                    database.deleteGrouping(occurrence.sourceTransactionId)
+                    reloadData()
+                }
+                .setNegativeButton("Отмена", null)
+                .show()
+        }
+    }
+
     private fun signedAmount(transaction: BudgetTransaction): Double =
         if (transaction.type == TransactionType.INCOME) transaction.amount else -transaction.amount
 
@@ -303,10 +395,11 @@ class MainActivity : Activity() {
             } else {
                 val transaction = occurrence.transaction
                 row.setBackgroundColor(if (position % 2 == 0) Color.WHITE else Color.rgb(248, 252, 255))
-                row.addCell(dateFormatter.format(occurrence.date), 22)
-                row.addCell(transaction.name, 34)
-                row.addCell(moneyFormatter.format(transaction.amount), 22, textColor = amountColor(transaction.type))
-                row.addCell(moneyFormatter.format(entry.balance), 22, textColor = balanceColor(entry.balance))
+                val isGrouped = entry.groupingPeriod != null
+                row.addCell(dateFormatter.format(occurrence.date), 22, bold = isGrouped)
+                row.addCell(transaction.name, 34, bold = isGrouped)
+                row.addCell(moneyFormatter.format(transaction.amount), 22, bold = isGrouped, textColor = amountColor(transaction.type))
+                row.addCell(moneyFormatter.format(entry.balance), 22, bold = isGrouped, textColor = balanceColor(entry.balance))
             }
             return row
         }
@@ -333,6 +426,12 @@ class MainActivity : Activity() {
         private fun balanceColor(balance: Double): Int =
             if (balance >= 0) Color.rgb(34, 139, 80) else Color.rgb(211, 47, 47)
     }
+
+    private data class GroupBucket(
+        val transactionId: Long,
+        val period: GroupingPeriod,
+        val date: LocalDate,
+    )
 
     companion object {
         private const val REQUEST_ADD = 10
