@@ -13,7 +13,6 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.AbsListView
-import android.widget.BaseAdapter
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageButton
@@ -21,38 +20,39 @@ import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
 import android.widget.Toast
-import androidx.core.content.FileProvider
-import java.io.File
-import java.text.NumberFormat
-import java.time.DayOfWeek
 import java.time.LocalDate
-import java.time.format.DateTimeFormatter
-import java.time.temporal.TemporalAdjusters
-import java.util.Locale
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 class MainActivity : Activity() {
-    private lateinit var database: BudgetDatabase
-    private lateinit var adapter: FeedAdapter
+    private lateinit var repository: BudgetRepository
+    private lateinit var editor: BudgetEditor
+    private lateinit var backupService: BackupService
+    private val feedBuilder = FeedBuilder()
+
+    private lateinit var feedAdapter: FeedAdapter
     private lateinit var searchInput: EditText
-    private lateinit var listView: ListView
 
     private var transactions = emptyList<BudgetTransaction>()
     private var overrides = emptyList<OccurrenceOverride>()
     private var groupings = emptyList<TransactionGrouping>()
     private var currentBalanceOverride: Long? = null
-    private var entries = emptyList<FeedEntry>()
-    private var currentEndDate = LocalDate.now().plusDays(30)
+    private var currentEndDate = LocalDate.now().plusDays(UiConfig.FEED_EXTENSION_DAYS)
     private var searchQuery = ""
     private var pendingMode = EditMode.ALL
     private var pendingOccurrence: TransactionOccurrence? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        database = BudgetDatabase(this)
+        attachRepository()
+        backupService = DatabaseBackupService(this)
         setContentView(buildContent())
         reloadData()
+    }
+
+    override fun onDestroy() {
+        repository.close()
+        super.onDestroy()
     }
 
     @Deprecated("Deprecated in Java")
@@ -61,16 +61,22 @@ class MainActivity : Activity() {
         if (resultCode != RESULT_OK || data == null) return
 
         when (requestCode) {
-            REQUEST_IMPORT_DB -> importDatabase(data.data)
-            REQUEST_ADD -> {
-                database.insertTransaction(TransactionEditorActivity.readTransaction(data))
+            UiConfig.REQUEST_IMPORT_DB -> importDatabase(data.data)
+            UiConfig.REQUEST_ADD -> {
+                repository.insertTransaction(TransactionEditorActivity.readTransaction(data))
                 reloadData()
             }
-            REQUEST_EDIT -> {
-                saveEditedTransaction(TransactionEditorActivity.readTransaction(data))
+            UiConfig.REQUEST_EDIT -> {
+                val occurrence = pendingOccurrence ?: return
+                editor.saveEditedTransaction(occurrence, pendingMode, TransactionEditorActivity.readTransaction(data))
                 reloadData()
             }
         }
+    }
+
+    private fun attachRepository() {
+        repository = SqliteBudgetRepository(this)
+        editor = BudgetEditor(repository)
     }
 
     private fun buildContent(): View {
@@ -80,66 +86,26 @@ class MainActivity : Activity() {
         }
 
         root.addView(toolbar())
-
-        searchInput = EditText(this).apply {
-            hint = "Поиск по названию"
-            setSingleLine(true)
-            visibility = View.GONE
-            setPadding(dp(16), 0, dp(16), 0)
-            setOnEditorActionListener { _, _, _ -> false }
-            addTextChangedListener(afterTextChanged = {
-                searchQuery = it.toString()
-                rebuildEntries()
-            })
-        }
-        root.addView(searchInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)))
-
+        root.addView(searchField())
         root.addView(headerRow())
+        root.addView(listView(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
-        adapter = FeedAdapter()
-        listView = ListView(this).apply {
-            adapter = this@MainActivity.adapter
-            divider = null
-            setOnItemClickListener { _, _, position, _ ->
-                val entry = entries.getOrNull(position)
-                if (entry?.occurrence == null) {
-                    showCurrentBalanceDialog(entry?.balance ?: 0.0)
-                } else {
-                    showEditModeDialog(entry.occurrence)
-                }
-            }
-            setOnItemLongClickListener { _, _, position, _ ->
-                entries.getOrNull(position)?.let(::showGroupingDialog)
-                true
-            }
-            setOnScrollListener(object : AbsListView.OnScrollListener {
-                override fun onScrollStateChanged(view: AbsListView?, scrollState: Int) = Unit
-                override fun onScroll(view: AbsListView?, firstVisibleItem: Int, visibleItemCount: Int, totalItemCount: Int) {
-                    if (totalItemCount > 0 && firstVisibleItem + visibleItemCount >= totalItemCount - 4) {
-                        currentEndDate = currentEndDate.plusDays(30)
-                        rebuildEntries()
-                    }
-                }
-            })
+        return FrameLayout(this).apply {
+            addView(root, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            addView(addButton())
         }
-        root.addView(listView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-
-        val frame = FrameLayout(this)
-        frame.addView(root, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        frame.addView(addButton())
-        return frame
     }
 
     private fun toolbar(): View {
         return LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.rgb(33, 150, 243))
+            setBackgroundColor(UiConfig.blue)
             setPadding(dp(16), 0, dp(8), 0)
 
             addView(
                 TextView(context).apply {
-                    text = "ПапаКопит"
+                    text = getString(R.string.app_name)
                     setTextColor(Color.WHITE)
                     textSize = 20f
                     gravity = Gravity.CENTER_VERTICAL
@@ -147,17 +113,61 @@ class MainActivity : Activity() {
                 },
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f),
             )
-            addView(toolbarIcon(android.R.drawable.ic_menu_share, "Экспорт") {
-                exportDatabase()
-            })
-            addView(toolbarIcon(android.R.drawable.ic_menu_upload, "Импорт") {
-                openDatabaseImport()
-            })
+            addView(toolbarIcon(android.R.drawable.ic_menu_share, "Экспорт") { exportDatabase() })
+            addView(toolbarIcon(android.R.drawable.ic_menu_upload, "Импорт") { openDatabaseImport() })
             addView(toolbarAction("Поиск") {
                 searchInput.visibility = if (searchInput.visibility == View.VISIBLE) View.GONE else View.VISIBLE
             })
         }.also {
-            it.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56))
+            it.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(UiConfig.TOOLBAR_HEIGHT_DP))
+        }
+    }
+
+    private fun searchField(): View {
+        searchInput = EditText(this).apply {
+            hint = "Поиск по названию"
+            setSingleLine(true)
+            visibility = View.GONE
+            setPadding(dp(16), 0, dp(16), 0)
+            setOnEditorActionListener { _, _, _ -> false }
+            addTextChangedListener { value ->
+                searchQuery = value.toString()
+                rebuildEntries()
+            }
+        }
+        return searchInput.apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(UiConfig.SEARCH_HEIGHT_DP))
+        }
+    }
+
+    private fun listView(): ListView {
+        feedAdapter = FeedAdapter(this)
+        return ListView(this).apply {
+            adapter = feedAdapter
+            divider = null
+            setOnItemClickListener { _, _, position, _ -> handleEntryClick(feedAdapter.entries.getOrNull(position)) }
+            setOnItemLongClickListener { _, _, position, _ ->
+                feedAdapter.entries.getOrNull(position)?.let(::showGroupingDialog)
+                true
+            }
+            setOnScrollListener(object : AbsListView.OnScrollListener {
+                override fun onScrollStateChanged(view: AbsListView?, scrollState: Int) = Unit
+                override fun onScroll(view: AbsListView?, firstVisibleItem: Int, visibleItemCount: Int, totalItemCount: Int) {
+                    if (totalItemCount > 0 && firstVisibleItem + visibleItemCount >= totalItemCount - UiConfig.SCROLL_PREFETCH_ROWS) {
+                        currentEndDate = currentEndDate.plusDays(UiConfig.FEED_EXTENSION_DAYS)
+                        rebuildEntries()
+                    }
+                }
+            })
+        }
+    }
+
+    private fun handleEntryClick(entry: FeedEntry?) {
+        val occurrence = entry?.occurrence
+        if (occurrence == null) {
+            showCurrentBalanceDialog(entry?.balance ?: 0.0)
+        } else {
+            showEditModeDialog(occurrence)
         }
     }
 
@@ -182,21 +192,21 @@ class MainActivity : Activity() {
 
     private fun headerRow(): View = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
-        setBackgroundColor(Color.rgb(234, 246, 255))
+        setBackgroundColor(UiConfig.lightBlue)
         setPadding(dp(8), 0, dp(8), 0)
-        addHeaderCell("Дата", 22)
-        addHeaderCell("Название", 34)
-        addHeaderCell("Сумма", 22)
-        addHeaderCell("Итог", 22)
+        addHeaderCell("Дата", UiConfig.COLUMN_DATE)
+        addHeaderCell("Название", UiConfig.COLUMN_NAME)
+        addHeaderCell("Сумма", UiConfig.COLUMN_AMOUNT)
+        addHeaderCell("Итог", UiConfig.COLUMN_TOTAL)
     }.also {
-        it.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(36))
+        it.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(UiConfig.HEADER_HEIGHT_DP))
     }
 
     private fun LinearLayout.addHeaderCell(title: String, weight: Int) {
         addView(TextView(context).apply {
             text = title
             gravity = Gravity.CENTER_VERTICAL
-            setTextColor(Color.rgb(22, 33, 43))
+            setTextColor(UiConfig.text)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, weight.toFloat()))
     }
@@ -206,141 +216,38 @@ class MainActivity : Activity() {
         textSize = 30f
         gravity = Gravity.CENTER
         setTextColor(Color.WHITE)
-        background = roundedBackground(Color.rgb(33, 150, 243), dp(10))
+        background = roundedBackground(UiConfig.blue, dp(UiConfig.FAB_RADIUS_DP))
         elevation = dp(6).toFloat()
         setOnClickListener {
-            startActivityForResult(TransactionEditorActivity.intent(this@MainActivity), REQUEST_ADD)
+            startActivityForResult(TransactionEditorActivity.intent(this@MainActivity), UiConfig.REQUEST_ADD)
         }
     }.also {
-        val size = dp(56)
+        val size = dp(UiConfig.FAB_SIZE_DP)
         it.layoutParams = FrameLayout.LayoutParams(size, size, Gravity.BOTTOM or Gravity.END).apply {
-            setMargins(0, 0, dp(20), dp(20))
+            setMargins(0, 0, dp(UiConfig.FAB_MARGIN_DP), dp(UiConfig.FAB_MARGIN_DP))
         }
     }
 
     private fun reloadData() {
-        transactions = database.getTransactions()
-        overrides = database.getOverrides()
-        groupings = database.getGroupings()
-        currentBalanceOverride = database.getCurrentBalance()
+        transactions = repository.getTransactions()
+        overrides = repository.getOverrides()
+        groupings = repository.getGroupings()
+        currentBalanceOverride = repository.getCurrentBalance()
         rebuildEntries()
     }
 
     private fun rebuildEntries() {
-        val today = LocalDate.now()
-        val past = OccurrenceCalculator.getOccurrencesInRange(
-            transactions,
-            LocalDate.of(2000, 1, 1),
-            today.minusDays(1),
-            overrides,
+        feedAdapter.entries = feedBuilder.build(
+            FeedRequest(
+                transactions = transactions,
+                overrides = overrides,
+                groupings = groupings,
+                currentBalanceOverride = currentBalanceOverride,
+                today = LocalDate.now(),
+                endDate = currentEndDate,
+                searchQuery = searchQuery,
+            ),
         )
-        var balance = currentBalanceOverride?.toDouble() ?: past.sumOf { signedAmount(it.transaction) }
-        val future = OccurrenceCalculator.getOccurrencesInRange(transactions, today, currentEndDate, overrides)
-        val feed = mutableListOf(FeedEntry(null, balance))
-        val groupingByTransactionId = groupings.associate { it.transactionId to it.period }
-        val visibleFutureEntries = buildFutureEntries(future, groupingByTransactionId)
-
-        for (entry in visibleFutureEntries) {
-            balance += signedAmount(entry)
-            val name = entry.occurrence?.transaction?.name.orEmpty()
-            if (searchQuery.isBlank() || name.contains(searchQuery, ignoreCase = true)) {
-                feed += entry.copy(balance = balance)
-            }
-        }
-
-        entries = feed
-        adapter.notifyDataSetChanged()
-    }
-
-    private fun buildFutureEntries(
-        occurrences: List<TransactionOccurrence>,
-        groupingByTransactionId: Map<Long, GroupingPeriod>,
-    ): List<FeedEntry> {
-        val grouped = occurrences
-            .filter { groupingByTransactionId.containsKey(it.sourceTransactionId) }
-            .groupBy {
-                val period = groupingByTransactionId.getValue(it.sourceTransactionId)
-                GroupBucket(it.sourceTransactionId, period, bucketStart(it.date, period))
-            }
-            .map { (bucket, bucketOccurrences) -> groupedEntry(bucket.period, bucketOccurrences) }
-
-        val regular = occurrences
-            .filterNot { groupingByTransactionId.containsKey(it.sourceTransactionId) }
-            .map { FeedEntry(occurrence = it, balance = 0.0) }
-
-        return (regular + grouped).sortedWith(
-            compareBy<FeedEntry> { it.occurrence?.date ?: LocalDate.MAX }
-                .thenBy { it.occurrence?.transaction?.name.orEmpty() },
-        )
-    }
-
-    private fun groupedEntry(period: GroupingPeriod, occurrences: List<TransactionOccurrence>): FeedEntry {
-        val ordered = occurrences.sortedBy { it.date }
-        val first = ordered.first()
-        val signedTotal = ordered.sumOf { signedAmount(it.transaction) }
-        val type = if (signedTotal >= 0) TransactionType.INCOME else TransactionType.EXPENSE
-        val groupedTransaction = first.transaction.copy(
-            type = type,
-            amount = kotlin.math.abs(signedTotal),
-            startDate = first.date,
-            periodicity = Periodicity.NONE,
-            endDate = null,
-        )
-        return FeedEntry(
-            occurrence = TransactionOccurrence(groupedTransaction, first.date, first.sourceTransactionId),
-            balance = 0.0,
-            groupedOccurrences = ordered,
-            groupingPeriod = period,
-        )
-    }
-
-    private fun signedAmount(entry: FeedEntry): Double {
-        return if (entry.groupedOccurrences.isEmpty()) {
-            entry.occurrence?.transaction?.let(::signedAmount) ?: 0.0
-        } else {
-            entry.groupedOccurrences.sumOf { signedAmount(it.transaction) }
-        }
-    }
-
-    private fun bucketStart(date: LocalDate, period: GroupingPeriod): LocalDate {
-        return when (period) {
-            GroupingPeriod.WEEK -> date.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
-            GroupingPeriod.MONTH -> date.withDayOfMonth(1)
-            GroupingPeriod.YEAR -> date.withDayOfYear(1)
-        }
-    }
-
-    private fun saveEditedTransaction(transaction: BudgetTransaction) {
-        val occurrence = pendingOccurrence ?: return
-        when (pendingMode) {
-            EditMode.SINGLE -> {
-                if (occurrence.transaction.periodicity == Periodicity.NONE) {
-                    database.updateTransaction(transaction.copy(id = occurrence.sourceTransactionId))
-                } else {
-                    database.upsertOverride(
-                        OccurrenceOverride(
-                            transactionId = occurrence.sourceTransactionId,
-                            date = occurrence.date,
-                            replacement = transaction.copy(
-                                id = occurrence.sourceTransactionId,
-                                startDate = occurrence.date,
-                                periodicity = Periodicity.NONE,
-                                endDate = null,
-                            ),
-                        ),
-                    )
-                }
-            }
-            EditMode.ALL -> {
-                database.updateTransaction(transaction.copy(id = occurrence.sourceTransactionId))
-                database.deleteOverridesForTransaction(occurrence.sourceTransactionId)
-            }
-            EditMode.SUBSEQUENT -> {
-                val original = transactions.firstOrNull { it.id == occurrence.sourceTransactionId } ?: return
-                database.updateTransaction(original.copy(endDate = occurrence.date.minusDays(1)))
-                database.insertTransaction(transaction.copy(id = 0, startDate = occurrence.date))
-            }
-        }
     }
 
     private fun showEditModeDialog(occurrence: TransactionOccurrence) {
@@ -350,26 +257,7 @@ class MainActivity : Activity() {
                 pendingOccurrence = occurrence
                 pendingMode = EditMode.values()[which]
                 val editable = occurrence.transaction.copy(startDate = occurrence.date)
-                startActivityForResult(TransactionEditorActivity.intent(this, editable), REQUEST_EDIT)
-            }
-            .show()
-    }
-
-    private fun showDeleteModeDialog(occurrence: TransactionOccurrence) {
-        AlertDialog.Builder(this)
-            .setTitle("Удалить")
-            .setItems(arrayOf("Только эту запись", "Все записи", "Все последующие записи")) { _, which ->
-                when (EditMode.values()[which]) {
-                    EditMode.SINGLE -> database.upsertOverride(
-                        OccurrenceOverride(transactionId = occurrence.sourceTransactionId, date = occurrence.date),
-                    )
-                    EditMode.ALL -> database.deleteTransaction(occurrence.sourceTransactionId)
-                    EditMode.SUBSEQUENT -> {
-                        val original = transactions.firstOrNull { it.id == occurrence.sourceTransactionId }
-                        if (original != null) database.updateTransaction(original.copy(endDate = occurrence.date.minusDays(1)))
-                    }
-                }
-                reloadData()
+                startActivityForResult(TransactionEditorActivity.intent(this, editable), UiConfig.REQUEST_EDIT)
             }
             .show()
     }
@@ -380,12 +268,7 @@ class MainActivity : Activity() {
             AlertDialog.Builder(this)
                 .setTitle("Группировать")
                 .setItems(arrayOf("за неделю", "за месяц", "за год")) { _, which ->
-                    val period = when (which) {
-                        0 -> GroupingPeriod.WEEK
-                        1 -> GroupingPeriod.MONTH
-                        else -> GroupingPeriod.YEAR
-                    }
-                    database.upsertGrouping(occurrence.sourceTransactionId, period)
+                    repository.upsertGrouping(occurrence.sourceTransactionId, groupingPeriodByMenuIndex(which))
                     reloadData()
                 }
                 .show()
@@ -393,7 +276,7 @@ class MainActivity : Activity() {
             AlertDialog.Builder(this)
                 .setTitle("Разгруппировать элементы?")
                 .setPositiveButton("Да") { _, _ ->
-                    database.deleteGrouping(occurrence.sourceTransactionId)
+                    repository.deleteGrouping(occurrence.sourceTransactionId)
                     reloadData()
                 }
                 .setNegativeButton("Отмена", null)
@@ -403,7 +286,7 @@ class MainActivity : Activity() {
 
     private fun showCurrentBalanceDialog(currentBalance: Double) {
         val input = EditText(this).apply {
-            hint = "5000"
+            hint = UiConfig.BALANCE_PLACEHOLDER
             inputType = InputType.TYPE_CLASS_NUMBER
             keyListener = DigitsKeyListener.getInstance("0123456789")
             setSingleLine(true)
@@ -430,7 +313,7 @@ class MainActivity : Activity() {
                 if (value == null || value <= 0) {
                     input.error = "Введите целое положительное число"
                 } else {
-                    database.setCurrentBalance(value)
+                    repository.setCurrentBalance(value)
                     currentBalanceOverride = value
                     rebuildEntries()
                     dialog.dismiss()
@@ -442,31 +325,12 @@ class MainActivity : Activity() {
 
     private fun exportDatabase() {
         try {
-            database.close()
-            val source = getDatabasePath(BudgetDatabase.DB_NAME)
-            if (!source.exists()) {
-                Toast.makeText(this, "База данных пока не создана", Toast.LENGTH_SHORT).show()
-                database = BudgetDatabase(this)
-                return
-            }
-
-            val backupDir = File(cacheDir, "backups").apply { mkdirs() }
-            val date = LocalDate.now().format(DateTimeFormatter.ofPattern("yyyy.MM.dd"))
-            val backupFile = File(backupDir, "${getString(R.string.app_name)}_${date}_backup.db")
-            source.inputStream().use { input ->
-                backupFile.outputStream().use { output -> input.copyTo(output) }
-            }
-            database = BudgetDatabase(this)
-
-            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", backupFile)
-            val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "application/octet-stream"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
+            repository.close()
+            val sendIntent = backupService.createExportIntent()
+            attachRepository()
             startActivity(Intent.createChooser(sendIntent, "Экспорт базы данных"))
         } catch (error: Exception) {
-            database = BudgetDatabase(this)
+            attachRepository()
             Toast.makeText(this, "Не удалось экспортировать базу: ${error.message}", Toast.LENGTH_LONG).show()
         }
     }
@@ -476,33 +340,32 @@ class MainActivity : Activity() {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
         }
-        startActivityForResult(intent, REQUEST_IMPORT_DB)
+        startActivityForResult(intent, UiConfig.REQUEST_IMPORT_DB)
     }
 
     private fun importDatabase(uri: Uri?) {
         if (uri == null) return
 
         try {
-            database.close()
-            val target = getDatabasePath(BudgetDatabase.DB_NAME)
-            target.parentFile?.mkdirs()
-            contentResolver.openInputStream(uri)?.use { input ->
-                target.outputStream().use { output -> input.copyTo(output) }
-            } ?: error("Не удалось открыть выбранный файл")
-            File("${target.path}-wal").delete()
-            File("${target.path}-shm").delete()
-            database = BudgetDatabase(this)
+            repository.close()
+            backupService.importDatabase(uri)
+            attachRepository()
             reloadData()
             Toast.makeText(this, "База данных импортирована", Toast.LENGTH_SHORT).show()
         } catch (error: Exception) {
-            database = BudgetDatabase(this)
+            attachRepository()
             reloadData()
             Toast.makeText(this, "Не удалось импортировать базу: ${error.message}", Toast.LENGTH_LONG).show()
         }
     }
 
-    private fun signedAmount(transaction: BudgetTransaction): Double =
-        if (transaction.type == TransactionType.INCOME) transaction.amount else -transaction.amount
+    private fun groupingPeriodByMenuIndex(index: Int): GroupingPeriod {
+        return when (index) {
+            0 -> GroupingPeriod.WEEK
+            1 -> GroupingPeriod.MONTH
+            else -> GroupingPeriod.YEAR
+        }
+    }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
 
@@ -512,79 +375,6 @@ class MainActivity : Activity() {
             setColor(color)
             cornerRadius = radius.toFloat()
         }
-
-    private inner class FeedAdapter : BaseAdapter() {
-        private val dateFormatter = DateTimeFormatter.ofPattern("dd.MM.yyyy")
-        private val moneyFormatter = NumberFormat.getNumberInstance(Locale("ru", "RU")).apply {
-            minimumFractionDigits = 2
-            maximumFractionDigits = 2
-        }
-
-        override fun getCount(): Int = entries.size
-        override fun getItem(position: Int): FeedEntry = entries[position]
-        override fun getItemId(position: Int): Long = position.toLong()
-
-        override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
-            val row = (convertView as? LinearLayout) ?: LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(8), 0, dp(8), 0)
-            }
-            row.removeAllViews()
-            val entry = getItem(position)
-            val occurrence = entry.occurrence
-            if (occurrence == null) {
-                row.setBackgroundColor(Color.WHITE)
-                row.addCell("На текущий момент", 56, true)
-                row.addCell("", 22)
-                row.addCell(moneyFormatter.format(entry.balance), 22, true, balanceColor(entry.balance))
-            } else {
-                val transaction = occurrence.transaction
-                row.setBackgroundColor(if (position % 2 == 0) Color.WHITE else Color.rgb(248, 252, 255))
-                val isGrouped = entry.groupingPeriod != null
-                val name = if (isGrouped) "[G] ${transaction.name}" else transaction.name
-                row.addCell(dateFormatter.format(occurrence.date), 22)
-                row.addCell(name, 34)
-                row.addCell(moneyFormatter.format(transaction.amount), 22, textColor = amountColor(transaction.type))
-                row.addCell(moneyFormatter.format(entry.balance), 22, textColor = balanceColor(entry.balance))
-            }
-            return row
-        }
-
-        private fun LinearLayout.addCell(
-            value: String,
-            weight: Int,
-            bold: Boolean = false,
-            textColor: Int = Color.rgb(22, 33, 43),
-        ) {
-            addView(TextView(context).apply {
-                text = value
-                gravity = Gravity.CENTER_VERTICAL
-                setTextColor(textColor)
-                textSize = 14f
-                maxLines = 2
-                if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)
-            }, LinearLayout.LayoutParams(0, dp(36), weight.toFloat()))
-        }
-
-        private fun amountColor(type: TransactionType): Int =
-            if (type == TransactionType.INCOME) Color.rgb(34, 139, 80) else Color.rgb(211, 47, 47)
-
-        private fun balanceColor(balance: Double): Int =
-            if (balance >= 0) Color.rgb(34, 139, 80) else Color.rgb(211, 47, 47)
-    }
-
-    private data class GroupBucket(
-        val transactionId: Long,
-        val period: GroupingPeriod,
-        val date: LocalDate,
-    )
-
-    companion object {
-        private const val REQUEST_ADD = 10
-        private const val REQUEST_EDIT = 11
-        private const val REQUEST_IMPORT_DB = 12
-    }
 }
 
 private fun EditText.addTextChangedListener(afterTextChanged: (CharSequence) -> Unit) {
