@@ -147,7 +147,7 @@ class MainActivity : Activity() {
             divider = null
             setOnItemClickListener { _, _, position, _ -> handleEntryClick(feedAdapter.entries.getOrNull(position)) }
             setOnItemLongClickListener { _, _, position, _ ->
-                feedAdapter.entries.getOrNull(position)?.let(::showGroupingDialog)
+                feedAdapter.entries.getOrNull(position)?.occurrence?.let(::showDeleteModeDialog)
                 true
             }
             setOnScrollListener(object : AbsListView.OnScrollListener {
@@ -167,7 +167,7 @@ class MainActivity : Activity() {
         if (occurrence == null) {
             showCurrentBalanceDialog(entry?.balance ?: 0.0)
         } else {
-            showEditModeDialog(occurrence)
+            showEditModeDialog(entry)
         }
     }
 
@@ -250,38 +250,64 @@ class MainActivity : Activity() {
         )
     }
 
-    private fun showEditModeDialog(occurrence: TransactionOccurrence) {
+    private fun showEditModeDialog(entry: FeedEntry) {
+        val actions = buildEditActions(entry)
+        if (actions.isEmpty()) return
         AlertDialog.Builder(this)
             .setTitle("Редактировать")
-            .setItems(arrayOf("Только эту запись", "Все записи", "Все последующие записи")) { _, which ->
-                pendingOccurrence = occurrence
-                pendingMode = EditMode.values()[which]
-                val editable = occurrence.transaction.copy(startDate = occurrence.date)
-                startActivityForResult(TransactionEditorActivity.intent(this, editable), UiConfig.REQUEST_EDIT)
+            .setItems(actions.map { it.title }.toTypedArray()) { _, which ->
+                actions[which].run()
             }
             .show()
     }
 
-    private fun showGroupingDialog(entry: FeedEntry) {
-        val occurrence = entry.occurrence ?: return
-        if (entry.groupingPeriod == null) {
-            AlertDialog.Builder(this)
-                .setTitle("Группировать")
-                .setItems(arrayOf("за неделю", "за месяц", "за год")) { _, which ->
-                    repository.upsertGrouping(occurrence.sourceTransactionId, groupingPeriodByMenuIndex(which))
-                    reloadData()
-                }
-                .show()
-        } else {
-            AlertDialog.Builder(this)
-                .setTitle("Разгруппировать элементы?")
-                .setPositiveButton("Да") { _, _ ->
-                    repository.deleteGrouping(occurrence.sourceTransactionId)
-                    reloadData()
-                }
-                .setNegativeButton("Отмена", null)
-                .show()
+    private fun buildEditActions(entry: FeedEntry): List<EditAction> {
+        val occurrence = entry.occurrence ?: return emptyList()
+        val actions = mutableListOf(
+            EditAction("Только эту запись") { openEditScreen(occurrence, EditMode.SINGLE) },
+            EditAction("Все записи") { openEditScreen(occurrence, EditMode.ALL) },
+            EditAction("Все последующие записи") { openEditScreen(occurrence, EditMode.SUBSEQUENT) },
+        )
+        if (entry.groupingPeriod != null) {
+            actions += EditAction("Разгруппировать") {
+                repository.deleteGrouping(occurrence.sourceTransactionId)
+                reloadData()
+            }
+        } else if (isPeriodicEntry(entry)) {
+            actions += EditAction("Группировать за неделю") { groupOccurrence(occurrence, GroupingPeriod.WEEK) }
+            actions += EditAction("Группировать за месяц") { groupOccurrence(occurrence, GroupingPeriod.MONTH) }
+            actions += EditAction("Группировать за год") { groupOccurrence(occurrence, GroupingPeriod.YEAR) }
         }
+        return actions
+    }
+
+    private fun openEditScreen(occurrence: TransactionOccurrence, mode: EditMode) {
+        pendingOccurrence = occurrence
+        pendingMode = mode
+        val editable = occurrence.transaction.copy(startDate = occurrence.date)
+        startActivityForResult(TransactionEditorActivity.intent(this, editable), UiConfig.REQUEST_EDIT)
+    }
+
+    private fun groupOccurrence(occurrence: TransactionOccurrence, period: GroupingPeriod) {
+        repository.upsertGrouping(occurrence.sourceTransactionId, period)
+        reloadData()
+    }
+
+    private fun isPeriodicEntry(entry: FeedEntry): Boolean {
+        val occurrence = entry.occurrence ?: return false
+        val original = transactions.firstOrNull { it.id == occurrence.sourceTransactionId }
+        val periodicity = original?.periodicity ?: occurrence.transaction.periodicity
+        return periodicity != Periodicity.NONE
+    }
+
+    private fun showDeleteModeDialog(occurrence: TransactionOccurrence) {
+        AlertDialog.Builder(this)
+            .setTitle("Удалить")
+            .setItems(arrayOf("Только эту запись", "Все записи", "Все последующие записи")) { _, which ->
+                editor.deleteOccurrence(occurrence, EditMode.values()[which])
+                reloadData()
+            }
+            .show()
     }
 
     private fun showCurrentBalanceDialog(currentBalance: Double) {
@@ -359,14 +385,6 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun groupingPeriodByMenuIndex(index: Int): GroupingPeriod {
-        return when (index) {
-            0 -> GroupingPeriod.WEEK
-            1 -> GroupingPeriod.MONTH
-            else -> GroupingPeriod.YEAR
-        }
-    }
-
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
 
     private fun roundedBackground(color: Int, radius: Int): GradientDrawable =
@@ -375,6 +393,11 @@ class MainActivity : Activity() {
             setColor(color)
             cornerRadius = radius.toFloat()
         }
+
+    private data class EditAction(
+        val title: String,
+        val run: () -> Unit,
+    )
 }
 
 private fun EditText.addTextChangedListener(afterTextChanged: (CharSequence) -> Unit) {

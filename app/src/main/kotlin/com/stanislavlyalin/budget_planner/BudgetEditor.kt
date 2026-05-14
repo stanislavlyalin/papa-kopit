@@ -16,6 +16,19 @@ class BudgetEditor(private val repository: BudgetRepository) {
         }
     }
 
+    fun deleteOccurrence(occurrence: TransactionOccurrence, mode: EditMode) {
+        when (mode) {
+            EditMode.SINGLE -> repository.upsertOverride(
+                OccurrenceOverride(transactionId = occurrence.sourceTransactionId, date = occurrence.date),
+            )
+            EditMode.ALL -> repository.deleteTransaction(occurrence.sourceTransactionId)
+            EditMode.SUBSEQUENT -> {
+                val original = repository.getTransactions().firstOrNull { it.id == occurrence.sourceTransactionId } ?: return
+                repository.updateTransaction(original.copy(endDate = occurrence.date.minusDays(1)))
+            }
+        }
+    }
+
     private fun saveSingleOccurrence(occurrence: TransactionOccurrence, transaction: BudgetTransaction) {
         if (occurrence.transaction.periodicity == Periodicity.NONE) {
             repository.updateTransaction(transaction.copy(id = occurrence.sourceTransactionId))
