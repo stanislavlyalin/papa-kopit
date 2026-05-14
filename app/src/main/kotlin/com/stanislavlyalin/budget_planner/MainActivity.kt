@@ -5,6 +5,8 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
+import android.text.InputType
+import android.text.method.DigitsKeyListener
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -22,6 +24,7 @@ import java.time.format.DateTimeFormatter
 import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 class MainActivity : Activity() {
     private lateinit var database: BudgetDatabase
@@ -32,6 +35,7 @@ class MainActivity : Activity() {
     private var transactions = emptyList<BudgetTransaction>()
     private var overrides = emptyList<OccurrenceOverride>()
     private var groupings = emptyList<TransactionGrouping>()
+    private var currentBalanceOverride: Long? = null
     private var entries = emptyList<FeedEntry>()
     private var currentEndDate = LocalDate.now().plusDays(30)
     private var searchQuery = ""
@@ -86,7 +90,12 @@ class MainActivity : Activity() {
             adapter = this@MainActivity.adapter
             divider = null
             setOnItemClickListener { _, _, position, _ ->
-                entries.getOrNull(position)?.occurrence?.let(::showEditModeDialog)
+                val entry = entries.getOrNull(position)
+                if (entry?.occurrence == null) {
+                    showCurrentBalanceDialog(entry?.balance ?: 0.0)
+                } else {
+                    showEditModeDialog(entry.occurrence)
+                }
             }
             setOnItemLongClickListener { _, _, position, _ ->
                 entries.getOrNull(position)?.let(::showGroupingDialog)
@@ -184,6 +193,7 @@ class MainActivity : Activity() {
         transactions = database.getTransactions()
         overrides = database.getOverrides()
         groupings = database.getGroupings()
+        currentBalanceOverride = database.getCurrentBalance()
         rebuildEntries()
     }
 
@@ -195,7 +205,7 @@ class MainActivity : Activity() {
             today.minusDays(1),
             overrides,
         )
-        var balance = past.sumOf { signedAmount(it.transaction) }
+        var balance = currentBalanceOverride?.toDouble() ?: past.sumOf { signedAmount(it.transaction) }
         val future = OccurrenceCalculator.getOccurrencesInRange(transactions, today, currentEndDate, overrides)
         val feed = mutableListOf(FeedEntry(null, balance))
         val groupingByTransactionId = groupings.associate { it.transactionId to it.period }
@@ -360,6 +370,39 @@ class MainActivity : Activity() {
                 .setNegativeButton("Отмена", null)
                 .show()
         }
+    }
+
+    private fun showCurrentBalanceDialog(currentBalance: Double) {
+        val input = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            keyListener = DigitsKeyListener.getInstance("0123456789")
+            setSingleLine(true)
+            setText(currentBalance.roundToLong().takeIf { it > 0 }?.toString().orEmpty())
+            selectAll()
+            setPadding(dp(16), 0, dp(16), 0)
+        }
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Текущий баланс, рублей")
+            .setView(input)
+            .setPositiveButton("Сохранить", null)
+            .setNegativeButton("Отмена", null)
+            .create()
+
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val value = input.text.toString().toLongOrNull()
+                if (value == null || value <= 0) {
+                    input.error = "Введите целое положительное число"
+                } else {
+                    database.setCurrentBalance(value)
+                    currentBalanceOverride = value
+                    rebuildEntries()
+                    dialog.dismiss()
+                }
+            }
+        }
+        dialog.show()
     }
 
     private fun signedAmount(transaction: BudgetTransaction): Double =

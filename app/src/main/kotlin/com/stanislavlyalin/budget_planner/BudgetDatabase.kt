@@ -39,11 +39,15 @@ class BudgetDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             """.trimIndent(),
         )
         createGroupingsTable(db)
+        createSettingsTable(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
             createGroupingsTable(db)
+        }
+        if (oldVersion < 3) {
+            createSettingsTable(db)
         }
     }
 
@@ -200,6 +204,31 @@ class BudgetDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         writableDatabase.delete("transaction_groupings", "transaction_id = ?", arrayOf(transactionId.toString()))
     }
 
+    fun getCurrentBalance(): Long? = readableDatabase.query(
+        "app_settings",
+        arrayOf("value"),
+        "key = ?",
+        arrayOf(KEY_CURRENT_BALANCE),
+        null,
+        null,
+        null,
+    ).use { cursor ->
+        if (cursor.moveToFirst()) cursor.getString(cursor.getColumnIndexOrThrow("value")).toLongOrNull() else null
+    }
+
+    fun setCurrentBalance(balance: Long) {
+        val values = ContentValues().apply {
+            put("key", KEY_CURRENT_BALANCE)
+            put("value", balance.toString())
+        }
+        writableDatabase.insertWithOnConflict(
+            "app_settings",
+            null,
+            values,
+            SQLiteDatabase.CONFLICT_REPLACE,
+        )
+    }
+
     private fun createGroupingsTable(db: SQLiteDatabase) {
         db.execSQL(
             """
@@ -207,6 +236,17 @@ class BudgetDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 transaction_id INTEGER PRIMARY KEY,
                 period TEXT NOT NULL,
                 FOREIGN KEY(transaction_id) REFERENCES transactions(id) ON DELETE CASCADE
+            )
+            """.trimIndent(),
+        )
+    }
+
+    private fun createSettingsTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
             )
             """.trimIndent(),
         )
@@ -228,6 +268,7 @@ class BudgetDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
     companion object {
         private const val DB_NAME = "papakopit.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
+        private const val KEY_CURRENT_BALANCE = "current_balance"
     }
 }
