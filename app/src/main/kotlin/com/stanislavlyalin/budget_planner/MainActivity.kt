@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
 import android.text.method.DigitsKeyListener
@@ -15,9 +16,13 @@ import android.widget.AbsListView
 import android.widget.BaseAdapter
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
+import android.widget.Toast
+import androidx.core.content.FileProvider
+import java.io.File
 import java.text.NumberFormat
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -55,12 +60,17 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK || data == null) return
 
-        val transaction = TransactionEditorActivity.readTransaction(data)
         when (requestCode) {
-            REQUEST_ADD -> database.insertTransaction(transaction)
-            REQUEST_EDIT -> saveEditedTransaction(transaction)
+            REQUEST_IMPORT_DB -> importDatabase(data.data)
+            REQUEST_ADD -> {
+                database.insertTransaction(TransactionEditorActivity.readTransaction(data))
+                reloadData()
+            }
+            REQUEST_EDIT -> {
+                saveEditedTransaction(TransactionEditorActivity.readTransaction(data))
+                reloadData()
+            }
         }
-        reloadData()
     }
 
     private fun buildContent(): View {
@@ -137,6 +147,12 @@ class MainActivity : Activity() {
                 },
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f),
             )
+            addView(toolbarIcon(android.R.drawable.ic_menu_share, "Экспорт") {
+                exportDatabase()
+            })
+            addView(toolbarIcon(android.R.drawable.ic_menu_upload, "Импорт") {
+                openDatabaseImport()
+            })
             addView(toolbarAction("Поиск") {
                 searchInput.visibility = if (searchInput.visibility == View.VISIBLE) View.GONE else View.VISIBLE
             })
@@ -152,6 +168,17 @@ class MainActivity : Activity() {
         setPadding(dp(12), 0, dp(12), 0)
         setOnClickListener { action() }
     }
+
+    private fun toolbarIcon(iconRes: Int, description: String, action: () -> Unit): ImageButton =
+        ImageButton(this).apply {
+            setImageResource(iconRes)
+            contentDescription = description
+            setColorFilter(Color.WHITE)
+            background = null
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            setOnClickListener { action() }
+            layoutParams = LinearLayout.LayoutParams(dp(44), ViewGroup.LayoutParams.MATCH_PARENT)
+        }
 
     private fun headerRow(): View = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
@@ -413,6 +440,67 @@ class MainActivity : Activity() {
         dialog.show()
     }
 
+    private fun exportDatabase() {
+        try {
+            database.close()
+            val source = getDatabasePath(BudgetDatabase.DB_NAME)
+            if (!source.exists()) {
+                Toast.makeText(this, "База данных пока не создана", Toast.LENGTH_SHORT).show()
+                database = BudgetDatabase(this)
+                return
+            }
+
+            val backupDir = File(cacheDir, "backups").apply { mkdirs() }
+            val date = LocalDate.now().format(DateTimeFormatter.ofPattern("yyyy.MM.dd"))
+            val backupFile = File(backupDir, "${getString(R.string.app_name)}_${date}_backup.db")
+            source.inputStream().use { input ->
+                backupFile.outputStream().use { output -> input.copyTo(output) }
+            }
+            database = BudgetDatabase(this)
+
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", backupFile)
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "application/octet-stream"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(sendIntent, "Экспорт базы данных"))
+        } catch (error: Exception) {
+            database = BudgetDatabase(this)
+            Toast.makeText(this, "Не удалось экспортировать базу: ${error.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun openDatabaseImport() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        startActivityForResult(intent, REQUEST_IMPORT_DB)
+    }
+
+    private fun importDatabase(uri: Uri?) {
+        if (uri == null) return
+
+        try {
+            database.close()
+            val target = getDatabasePath(BudgetDatabase.DB_NAME)
+            target.parentFile?.mkdirs()
+            contentResolver.openInputStream(uri)?.use { input ->
+                target.outputStream().use { output -> input.copyTo(output) }
+            } ?: error("Не удалось открыть выбранный файл")
+            File("${target.path}-wal").delete()
+            File("${target.path}-shm").delete()
+            database = BudgetDatabase(this)
+            reloadData()
+            Toast.makeText(this, "База данных импортирована", Toast.LENGTH_SHORT).show()
+        } catch (error: Exception) {
+            database = BudgetDatabase(this)
+            reloadData()
+            Toast.makeText(this, "Не удалось импортировать базу: ${error.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
     private fun signedAmount(transaction: BudgetTransaction): Double =
         if (transaction.type == TransactionType.INCOME) transaction.amount else -transaction.amount
 
@@ -494,6 +582,7 @@ class MainActivity : Activity() {
     companion object {
         private const val REQUEST_ADD = 10
         private const val REQUEST_EDIT = 11
+        private const val REQUEST_IMPORT_DB = 12
     }
 }
 

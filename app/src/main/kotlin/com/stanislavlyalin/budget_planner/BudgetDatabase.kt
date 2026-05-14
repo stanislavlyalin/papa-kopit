@@ -267,7 +267,7 @@ class BudgetDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     }
 
     companion object {
-        private const val DB_NAME = "papakopit.db"
+        const val DB_NAME = "papakopit.db"
         private const val DB_VERSION = 3
         private const val KEY_CURRENT_BALANCE = "current_balance"
     }
