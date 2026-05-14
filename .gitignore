@@ -38,6 +38,8 @@ externalNativeBuild/
 *.idsig
 android/app/build/
 android/build/
+app/build/
+build/
 
 # Flutter/Dart/Pub related
 **/doc/api/
