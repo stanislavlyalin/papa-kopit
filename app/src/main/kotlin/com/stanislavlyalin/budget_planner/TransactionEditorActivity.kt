@@ -58,7 +58,7 @@ class TransactionEditorActivity : Activity() {
             nameInput = EditText(context).apply {
                 hint = "Например, зарплата или аренда"
                 setText(source?.name.orEmpty())
-                singleLine = true
+                setSingleLine(true)
             }
             addLabeled("Название", nameInput)
 
@@ -68,7 +68,7 @@ class TransactionEditorActivity : Activity() {
                     android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL or
                     android.text.InputType.TYPE_NUMBER_FLAG_SIGNED
                 setText(source?.amount?.toString().orEmpty())
-                singleLine = true
+                setSingleLine(true)
             }
             addLabeled("Сумма", amountInput)
 
