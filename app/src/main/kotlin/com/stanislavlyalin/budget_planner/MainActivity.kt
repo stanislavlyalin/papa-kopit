@@ -542,10 +542,11 @@ class MainActivity : Activity() {
                 val transaction = occurrence.transaction
                 row.setBackgroundColor(if (position % 2 == 0) Color.WHITE else Color.rgb(248, 252, 255))
                 val isGrouped = entry.groupingPeriod != null
-                row.addCell(dateFormatter.format(occurrence.date), 22, bold = isGrouped)
-                row.addCell(transaction.name, 34, bold = isGrouped)
-                row.addCell(moneyFormatter.format(transaction.amount), 22, bold = isGrouped, textColor = amountColor(transaction.type))
-                row.addCell(moneyFormatter.format(entry.balance), 22, bold = isGrouped, textColor = balanceColor(entry.balance))
+                val name = if (isGrouped) "[G] ${transaction.name}" else transaction.name
+                row.addCell(dateFormatter.format(occurrence.date), 22)
+                row.addCell(name, 34)
+                row.addCell(moneyFormatter.format(transaction.amount), 22, textColor = amountColor(transaction.type))
+                row.addCell(moneyFormatter.format(entry.balance), 22, textColor = balanceColor(entry.balance))
             }
             return row
         }
