@@ -1,0 +1,182 @@
+package com.stanislavlyalin.budget_planner
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import java.time.LocalDate
+
+class BudgetDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE transactions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                type TEXT NOT NULL,
+                name TEXT NOT NULL,
+                amount REAL NOT NULL,
+                start_date TEXT NOT NULL,
+                periodicity TEXT NOT NULL,
+                end_date TEXT
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE occurrence_overrides (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                transaction_id INTEGER NOT NULL,
+                date TEXT NOT NULL,
+                replacement_type TEXT,
+                replacement_name TEXT,
+                replacement_amount REAL,
+                replacement_start_date TEXT,
+                replacement_periodicity TEXT,
+                replacement_end_date TEXT,
+                UNIQUE(transaction_id, date),
+                FOREIGN KEY(transaction_id) REFERENCES transactions(id) ON DELETE CASCADE
+            )
+            """.trimIndent(),
+        )
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        db.execSQL("DROP TABLE IF EXISTS occurrence_overrides")
+        db.execSQL("DROP TABLE IF EXISTS transactions")
+        onCreate(db)
+    }
+
+    override fun onConfigure(db: SQLiteDatabase) {
+        db.setForeignKeyConstraintsEnabled(true)
+    }
+
+    fun getTransactions(): List<BudgetTransaction> = readableDatabase.query(
+        "transactions",
+        null,
+        null,
+        null,
+        null,
+        null,
+        "start_date ASC, name ASC",
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) {
+                add(
+                    BudgetTransaction(
+                        id = cursor.getLong(cursor.getColumnIndexOrThrow("id")),
+                        type = TransactionType.valueOf(cursor.getString(cursor.getColumnIndexOrThrow("type"))),
+                        name = cursor.getString(cursor.getColumnIndexOrThrow("name")),
+                        amount = cursor.getDouble(cursor.getColumnIndexOrThrow("amount")),
+                        startDate = LocalDate.parse(cursor.getString(cursor.getColumnIndexOrThrow("start_date"))),
+                        periodicity = Periodicity.valueOf(cursor.getString(cursor.getColumnIndexOrThrow("periodicity"))),
+                        endDate = cursor.getStringOrNull("end_date")?.let(LocalDate::parse),
+                    ),
+                )
+            }
+        }
+    }
+
+    fun getOverrides(): List<OccurrenceOverride> = readableDatabase.query(
+        "occurrence_overrides",
+        null,
+        null,
+        null,
+        null,
+        null,
+        "date ASC",
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) {
+                val replacementName = cursor.getStringOrNull("replacement_name")
+                add(
+                    OccurrenceOverride(
+                        id = cursor.getLong(cursor.getColumnIndexOrThrow("id")),
+                        transactionId = cursor.getLong(cursor.getColumnIndexOrThrow("transaction_id")),
+                        date = LocalDate.parse(cursor.getString(cursor.getColumnIndexOrThrow("date"))),
+                        replacement = if (replacementName == null) {
+                            null
+                        } else {
+                            BudgetTransaction(
+                                id = cursor.getLong(cursor.getColumnIndexOrThrow("transaction_id")),
+                                type = TransactionType.valueOf(cursor.getString(cursor.getColumnIndexOrThrow("replacement_type"))),
+                                name = replacementName,
+                                amount = cursor.getDouble(cursor.getColumnIndexOrThrow("replacement_amount")),
+                                startDate = LocalDate.parse(cursor.getString(cursor.getColumnIndexOrThrow("replacement_start_date"))),
+                                periodicity = Periodicity.valueOf(cursor.getString(cursor.getColumnIndexOrThrow("replacement_periodicity"))),
+                                endDate = cursor.getStringOrNull("replacement_end_date")?.let(LocalDate::parse),
+                            )
+                        },
+                    ),
+                )
+            }
+        }
+    }
+
+    fun insertTransaction(transaction: BudgetTransaction): Long {
+        return writableDatabase.insert("transactions", null, transactionValues(transaction))
+    }
+
+    fun updateTransaction(transaction: BudgetTransaction) {
+        writableDatabase.update(
+            "transactions",
+            transactionValues(transaction),
+            "id = ?",
+            arrayOf(transaction.id.toString()),
+        )
+    }
+
+    fun deleteTransaction(transactionId: Long) {
+        writableDatabase.delete("transactions", "id = ?", arrayOf(transactionId.toString()))
+    }
+
+    fun upsertOverride(override: OccurrenceOverride) {
+        val values = ContentValues().apply {
+            put("transaction_id", override.transactionId)
+            put("date", override.date.toString())
+            if (override.replacement == null) {
+                putNull("replacement_type")
+                putNull("replacement_name")
+                putNull("replacement_amount")
+                putNull("replacement_start_date")
+                putNull("replacement_periodicity")
+                putNull("replacement_end_date")
+            } else {
+                put("replacement_type", override.replacement.type.name)
+                put("replacement_name", override.replacement.name)
+                put("replacement_amount", override.replacement.amount)
+                put("replacement_start_date", override.replacement.startDate.toString())
+                put("replacement_periodicity", override.replacement.periodicity.name)
+                put("replacement_end_date", override.replacement.endDate?.toString())
+            }
+        }
+        writableDatabase.insertWithOnConflict(
+            "occurrence_overrides",
+            null,
+            values,
+            SQLiteDatabase.CONFLICT_REPLACE,
+        )
+    }
+
+    fun deleteOverridesForTransaction(transactionId: Long) {
+        writableDatabase.delete("occurrence_overrides", "transaction_id = ?", arrayOf(transactionId.toString()))
+    }
+
+    private fun transactionValues(transaction: BudgetTransaction): ContentValues = ContentValues().apply {
+        put("type", transaction.type.name)
+        put("name", transaction.name)
+        put("amount", transaction.amount)
+        put("start_date", transaction.startDate.toString())
+        put("periodicity", transaction.periodicity.name)
+        put("end_date", transaction.endDate?.toString())
+    }
+
+    private fun android.database.Cursor.getStringOrNull(column: String): String? {
+        val index = getColumnIndexOrThrow(column)
+        return if (isNull(index)) null else getString(index)
+    }
+
+    companion object {
+        private const val DB_NAME = "papakopit.db"
+        private const val DB_VERSION = 1
+    }
+}
