@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.text.InputType
 import android.text.method.DigitsKeyListener
@@ -131,6 +132,7 @@ class MainActivity : Activity() {
                     text = "ПапаКопит"
                     setTextColor(Color.WHITE)
                     textSize = 20f
+                    gravity = Gravity.CENTER_VERTICAL
                     setTypeface(typeface, android.graphics.Typeface.BOLD)
                 },
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f),
@@ -160,7 +162,7 @@ class MainActivity : Activity() {
         addHeaderCell("Сумма", 22)
         addHeaderCell("Итог", 22)
     }.also {
-        it.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40))
+        it.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(36))
     }
 
     private fun LinearLayout.addHeaderCell(title: String, weight: Int) {
@@ -177,7 +179,7 @@ class MainActivity : Activity() {
         textSize = 30f
         gravity = Gravity.CENTER
         setTextColor(Color.WHITE)
-        setBackgroundColor(Color.rgb(33, 150, 243))
+        background = roundedBackground(Color.rgb(33, 150, 243), dp(10))
         elevation = dp(6).toFloat()
         setOnClickListener {
             startActivityForResult(TransactionEditorActivity.intent(this@MainActivity), REQUEST_ADD)
@@ -374,17 +376,23 @@ class MainActivity : Activity() {
 
     private fun showCurrentBalanceDialog(currentBalance: Double) {
         val input = EditText(this).apply {
+            hint = "5000"
             inputType = InputType.TYPE_CLASS_NUMBER
             keyListener = DigitsKeyListener.getInstance("0123456789")
             setSingleLine(true)
             setText(currentBalance.roundToLong().takeIf { it > 0 }?.toString().orEmpty())
             selectAll()
-            setPadding(dp(16), 0, dp(16), 0)
+            setPadding(0, dp(6), 0, dp(6))
+        }
+        val inputContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(8), dp(24), 0)
+            addView(input, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)))
         }
 
         val dialog = AlertDialog.Builder(this)
             .setTitle("Текущий баланс, рублей")
-            .setView(input)
+            .setView(inputContainer)
             .setPositiveButton("Сохранить", null)
             .setNegativeButton("Отмена", null)
             .create()
@@ -409,6 +417,13 @@ class MainActivity : Activity() {
         if (transaction.type == TransactionType.INCOME) transaction.amount else -transaction.amount
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
+
+    private fun roundedBackground(color: Int, radius: Int): GradientDrawable =
+        GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(color)
+            cornerRadius = radius.toFloat()
+        }
 
     private inner class FeedAdapter : BaseAdapter() {
         private val dateFormatter = DateTimeFormatter.ofPattern("dd.MM.yyyy")
@@ -460,7 +475,7 @@ class MainActivity : Activity() {
                 textSize = 14f
                 maxLines = 2
                 if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)
-            }, LinearLayout.LayoutParams(0, dp(52), weight.toFloat()))
+            }, LinearLayout.LayoutParams(0, dp(36), weight.toFloat()))
         }
 
         private fun amountColor(type: TransactionType): Int =
