@@ -18,6 +18,7 @@ import android.widget.TextView
 import android.widget.Toast
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import kotlin.math.roundToInt
 
@@ -30,7 +31,7 @@ class TransactionEditorActivity : Activity() {
     private lateinit var reminderCheckBox: CheckBox
     private lateinit var reminderButton: Button
     private var selectedDate: LocalDate = LocalDate.now()
-    private var selectedReminderAt: LocalDateTime? = null
+    private var selectedReminderTime: LocalTime? = null
     private var editingId: Long = 0
     private var editingEndDate: LocalDate? = null
 
@@ -41,7 +42,7 @@ class TransactionEditorActivity : Activity() {
             editingId = source.id
             selectedDate = source.startDate
             editingEndDate = source.endDate
-            selectedReminderAt = source.reminderAt
+            selectedReminderTime = source.reminderAt?.toLocalTime()
         }
         setContentView(buildContent(source))
     }
@@ -91,10 +92,10 @@ class TransactionEditorActivity : Activity() {
 
             reminderCheckBox = CheckBox(context).apply {
                 text = "Прислать уведомление"
-                isChecked = selectedReminderAt != null
+                isChecked = selectedReminderTime != null
                 setOnCheckedChangeListener { _, checked ->
-                    if (checked && selectedReminderAt == null) {
-                        selectedReminderAt = LocalDateTime.now().plusHours(1).withSecond(0).withNano(0)
+                    if (checked && selectedReminderTime == null) {
+                        selectedReminderTime = defaultReminderTime()
                     }
                     updateReminderButton()
                 }
@@ -102,10 +103,10 @@ class TransactionEditorActivity : Activity() {
             addView(reminderCheckBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
 
             reminderButton = Button(context).apply {
-                setOnClickListener { pickReminderDateTime() }
+                setOnClickListener { pickReminderTime() }
             }
             updateReminderButton()
-            addLabeled("Дата и время напоминания", reminderButton)
+            addLabeled("Время уведомления", reminderButton)
 
             addView(Button(context).apply {
                 text = "Сохранить"
@@ -137,6 +138,7 @@ class TransactionEditorActivity : Activity() {
             { _, year, month, day ->
                 selectedDate = LocalDate.of(year, month + 1, day)
                 dateButton.text = dateLabel()
+                updateReminderButton()
             },
             selectedDate.year,
             selectedDate.monthValue - 1,
@@ -144,32 +146,24 @@ class TransactionEditorActivity : Activity() {
         ).show()
     }
 
-    private fun pickReminderDateTime() {
-        val current = selectedReminderAt ?: LocalDateTime.now().plusHours(1).withSecond(0).withNano(0)
-        DatePickerDialog(
+    private fun pickReminderTime() {
+        val current = selectedReminderTime ?: defaultReminderTime()
+        TimePickerDialog(
             this,
-            { _, year, month, day ->
-                TimePickerDialog(
-                    this,
-                    { _, hour, minute ->
-                        selectedReminderAt = LocalDateTime.of(year, month + 1, day, hour, minute)
-                        updateReminderButton()
-                    },
-                    current.hour,
-                    current.minute,
-                    true,
-                ).show()
+            { _, hour, minute ->
+                selectedReminderTime = LocalTime.of(hour, minute)
+                updateReminderButton()
             },
-            current.year,
-            current.monthValue - 1,
-            current.dayOfMonth,
+            current.hour,
+            current.minute,
+            true,
         ).show()
     }
 
     private fun updateReminderButton() {
         if (!::reminderButton.isInitialized) return
         reminderButton.isEnabled = reminderCheckBox.isChecked
-        reminderButton.text = selectedReminderAt?.format(REMINDER_FORMATTER) ?: "Выбрать дату и время"
+        reminderButton.text = selectedReminderTime?.format(REMINDER_TIME_FORMATTER) ?: "Выбрать время"
     }
 
     private fun save() {
@@ -183,8 +177,17 @@ class TransactionEditorActivity : Activity() {
             Toast.makeText(this, "Введите положительную сумму", Toast.LENGTH_SHORT).show()
             return
         }
-        if (reminderCheckBox.isChecked && selectedReminderAt?.isAfter(LocalDateTime.now()) != true) {
-            Toast.makeText(this, "Выберите будущее время напоминания", Toast.LENGTH_SHORT).show()
+        val reminderAt = selectedReminderTime?.let { selectedDate.atTime(it) }
+        if (reminderCheckBox.isChecked && reminderAt == null) {
+            Toast.makeText(this, "Выберите время уведомления", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (
+            reminderCheckBox.isChecked &&
+            periodicitySpinner.selectedItemPosition == Periodicity.NONE.ordinal &&
+            reminderAt?.isAfter(LocalDateTime.now()) != true
+        ) {
+            Toast.makeText(this, "Выберите будущие дату и время уведомления", Toast.LENGTH_SHORT).show()
             return
         }
 
@@ -196,7 +199,7 @@ class TransactionEditorActivity : Activity() {
             startDate = selectedDate,
             periodicity = Periodicity.values()[periodicitySpinner.selectedItemPosition],
             endDate = editingEndDate,
-            reminderAt = selectedReminderAt.takeIf { reminderCheckBox.isChecked },
+            reminderAt = reminderAt.takeIf { reminderCheckBox.isChecked },
         )
         setResult(RESULT_OK, Intent().putTransaction(transaction))
         finish()
@@ -206,7 +209,7 @@ class TransactionEditorActivity : Activity() {
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
 
     companion object {
-        private val REMINDER_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm")
+        private val REMINDER_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
 
         fun intent(context: Context, transaction: BudgetTransaction? = null): Intent {
             return Intent(context, TransactionEditorActivity::class.java).apply {
@@ -217,6 +220,9 @@ class TransactionEditorActivity : Activity() {
         fun readTransaction(intent: Intent): BudgetTransaction = intent.getTransactionOrNull()
             ?: error("Transaction data is missing")
     }
+
+    private fun defaultReminderTime(): LocalTime =
+        LocalDateTime.now().plusHours(1).withSecond(0).withNano(0).toLocalTime()
 }
 
 private fun Intent.putTransaction(transaction: BudgetTransaction): Intent {

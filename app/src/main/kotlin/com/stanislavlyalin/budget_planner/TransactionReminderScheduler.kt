@@ -12,6 +12,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import kotlin.math.abs
@@ -88,28 +89,86 @@ class TransactionReminderScheduler(private val context: Context) {
             transactions: List<BudgetTransaction>,
             overrides: List<OccurrenceOverride>,
         ): List<Reminder> {
-            val transactionReminders = transactions.mapNotNull { transaction ->
-                transaction.reminderAt?.let { reminderAt ->
-                    Reminder(
-                        requestCode = stableRequestCode("transaction:${transaction.id}"),
-                        type = transaction.type,
-                        name = transaction.name,
-                        reminderAt = reminderAt,
-                    )
-                }
+            val overridesByTransaction = overrides.groupBy { it.transactionId }
+            val now = LocalDateTime.now()
+            return transactions.mapNotNull { transaction ->
+                nextReminderForTransaction(transaction, overridesByTransaction[transaction.id].orEmpty(), now)
             }
-            val overrideReminders = overrides.mapNotNull { override ->
+        }
+
+        private fun nextReminderForTransaction(
+            transaction: BudgetTransaction,
+            overrides: List<OccurrenceOverride>,
+            now: LocalDateTime,
+        ): Reminder? {
+            if (transaction.reminderAt == null) {
+                return nextOverrideReminder(transaction, overrides, now)
+            }
+
+            val overrideByDate = overrides.associateBy { it.date }
+            var occurrenceDate = transaction.startDate
+
+            while (occurrenceDate.isBefore(now.toLocalDate()) && transaction.periodicity != Periodicity.NONE) {
+                occurrenceDate = nextOccurrence(occurrenceDate, transaction.periodicity)
+                if (transaction.endDate != null && occurrenceDate.isAfter(transaction.endDate)) return null
+            }
+
+            while (transaction.endDate == null || !occurrenceDate.isAfter(transaction.endDate)) {
+                val reminder = reminderForOccurrence(transaction, overrideByDate[occurrenceDate], occurrenceDate)
+                if (reminder != null && reminder.reminderAt.isAfter(now)) return reminder
+                if (transaction.periodicity == Periodicity.NONE) return null
+                occurrenceDate = nextOccurrence(occurrenceDate, transaction.periodicity)
+            }
+
+            return null
+        }
+
+        private fun nextOverrideReminder(
+            transaction: BudgetTransaction,
+            overrides: List<OccurrenceOverride>,
+            now: LocalDateTime,
+        ): Reminder? {
+            return overrides.mapNotNull { override ->
                 val replacement = override.replacement ?: return@mapNotNull null
-                replacement.reminderAt?.let { reminderAt ->
-                    Reminder(
-                        requestCode = stableRequestCode("override:${override.transactionId}:${override.date}"),
-                        type = replacement.type,
-                        name = replacement.name,
-                        reminderAt = reminderAt,
-                    )
-                }
+                val reminderTime = replacement.reminderAt?.toLocalTime() ?: return@mapNotNull null
+                val reminderAt = override.date.atTime(reminderTime)
+                if (!reminderAt.isAfter(now)) return@mapNotNull null
+                Reminder(
+                    requestCode = stableRequestCode("transaction:${transaction.id}:${override.date}"),
+                    type = replacement.type,
+                    name = replacement.name,
+                    reminderAt = reminderAt,
+                )
+            }.minByOrNull { it.reminderAt }
+        }
+
+        private fun reminderForOccurrence(
+            transaction: BudgetTransaction,
+            override: OccurrenceOverride?,
+            occurrenceDate: LocalDate,
+        ): Reminder? {
+            val effectiveTransaction = when {
+                override?.replacement != null -> override.replacement
+                override != null -> return null
+                else -> transaction
             }
-            return transactionReminders + overrideReminders
+            val reminderTime = effectiveTransaction.reminderAt?.toLocalTime() ?: return null
+            return Reminder(
+                requestCode = stableRequestCode("transaction:${transaction.id}:$occurrenceDate"),
+                type = effectiveTransaction.type,
+                name = effectiveTransaction.name,
+                reminderAt = occurrenceDate.atTime(reminderTime),
+            )
+        }
+
+        private fun nextOccurrence(current: LocalDate, periodicity: Periodicity): LocalDate {
+            return when (periodicity) {
+                Periodicity.NONE -> current
+                Periodicity.DAY -> current.plusDays(1)
+                Periodicity.WEEK -> current.plusWeeks(1)
+                Periodicity.MONTH -> current.plusMonths(1)
+                Periodicity.YEAR -> current.plusYears(1)
+            }
         }
 
         private fun stableRequestCode(value: String): Int {
@@ -181,11 +240,21 @@ class TransactionReminderReceiver : BroadcastReceiver() {
             .build()
 
         notificationManager.notify(intent.data?.lastPathSegment?.toIntOrNull() ?: 0, notification)
+        rescheduleNextReminder(context)
     }
 
     companion object {
         const val EXTRA_TRANSACTION_TYPE = "transaction_type"
         const val EXTRA_TRANSACTION_NAME = "transaction_name"
         private const val CHANNEL_ID = "transaction_reminders"
+
+        private fun rescheduleNextReminder(context: Context) {
+            val repository = SqliteBudgetRepository(context)
+            try {
+                TransactionReminderScheduler(context).rescheduleAll(repository)
+            } finally {
+                repository.close()
+            }
+        }
     }
 }
