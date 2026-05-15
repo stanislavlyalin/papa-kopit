@@ -3,6 +3,10 @@ plugins {
     id "org.jetbrains.kotlin.android"
 }
 
+def gitCommitHash = providers.exec {
+    commandLine "git", "rev-parse", "--short", "HEAD"
+}.standardOutput.asText.map { it.trim() }
+
 android {
     namespace = "com.stanislavlyalin.budget_planner"
     compileSdk = 35
@@ -22,6 +26,14 @@ android {
 
     kotlinOptions {
         jvmTarget = "17"
+    }
+
+    applicationVariants.configureEach { variant ->
+        if (variant.buildType.name == "release") {
+            variant.outputs.configureEach {
+                outputFileName = gitCommitHash.map { hash -> "papa-kopit-${hash}.apk" }.get()
+            }
+        }
     }
 }
 
