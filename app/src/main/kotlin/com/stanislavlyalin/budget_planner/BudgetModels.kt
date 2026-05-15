@@ -1,6 +1,7 @@
 package com.stanislavlyalin.budget_planner
 
 import java.time.LocalDate
+import java.time.LocalDateTime
 
 enum class TransactionType {
     INCOME,
@@ -23,6 +24,7 @@ data class BudgetTransaction(
     val startDate: LocalDate,
     val periodicity: Periodicity,
     val endDate: LocalDate? = null,
+    val reminderAt: LocalDateTime? = null,
 )
 
 data class OccurrenceOverride(

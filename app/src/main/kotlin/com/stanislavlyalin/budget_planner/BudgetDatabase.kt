@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import java.time.LocalDate
+import java.time.LocalDateTime
 
 class BudgetDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
     override fun onCreate(db: SQLiteDatabase) {
@@ -17,7 +18,8 @@ class BudgetDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 amount REAL NOT NULL,
                 start_date TEXT NOT NULL,
                 periodicity TEXT NOT NULL,
-                end_date TEXT
+                end_date TEXT,
+                reminder_at TEXT
             )
             """.trimIndent(),
         )
@@ -33,6 +35,7 @@ class BudgetDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 replacement_start_date TEXT,
                 replacement_periodicity TEXT,
                 replacement_end_date TEXT,
+                replacement_reminder_at TEXT,
                 UNIQUE(transaction_id, date),
                 FOREIGN KEY(transaction_id) REFERENCES transactions(id) ON DELETE CASCADE
             )
@@ -48,6 +51,10 @@ class BudgetDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         }
         if (oldVersion < 3) {
             createSettingsTable(db)
+        }
+        if (oldVersion < 4) {
+            db.execSQL("ALTER TABLE transactions ADD COLUMN reminder_at TEXT")
+            db.execSQL("ALTER TABLE occurrence_overrides ADD COLUMN replacement_reminder_at TEXT")
         }
     }
 
@@ -75,6 +82,7 @@ class BudgetDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                         startDate = LocalDate.parse(cursor.getString(cursor.getColumnIndexOrThrow("start_date"))),
                         periodicity = Periodicity.valueOf(cursor.getString(cursor.getColumnIndexOrThrow("periodicity"))),
                         endDate = cursor.getStringOrNull("end_date")?.let(LocalDate::parse),
+                        reminderAt = cursor.getStringOrNull("reminder_at")?.let(LocalDateTime::parse),
                     ),
                 )
             }
@@ -109,6 +117,7 @@ class BudgetDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                                 startDate = LocalDate.parse(cursor.getString(cursor.getColumnIndexOrThrow("replacement_start_date"))),
                                 periodicity = Periodicity.valueOf(cursor.getString(cursor.getColumnIndexOrThrow("replacement_periodicity"))),
                                 endDate = cursor.getStringOrNull("replacement_end_date")?.let(LocalDate::parse),
+                                reminderAt = cursor.getStringOrNull("replacement_reminder_at")?.let(LocalDateTime::parse),
                             )
                         },
                     ),
@@ -166,6 +175,7 @@ class BudgetDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 putNull("replacement_start_date")
                 putNull("replacement_periodicity")
                 putNull("replacement_end_date")
+                putNull("replacement_reminder_at")
             } else {
                 put("replacement_type", override.replacement.type.name)
                 put("replacement_name", override.replacement.name)
@@ -173,6 +183,7 @@ class BudgetDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 put("replacement_start_date", override.replacement.startDate.toString())
                 put("replacement_periodicity", override.replacement.periodicity.name)
                 put("replacement_end_date", override.replacement.endDate?.toString())
+                put("replacement_reminder_at", override.replacement.reminderAt?.toString())
             }
         }
         writableDatabase.insertWithOnConflict(
@@ -259,6 +270,7 @@ class BudgetDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         put("start_date", transaction.startDate.toString())
         put("periodicity", transaction.periodicity.name)
         put("end_date", transaction.endDate?.toString())
+        put("reminder_at", transaction.reminderAt?.toString())
     }
 
     private fun android.database.Cursor.getStringOrNull(column: String): String? {
@@ -268,7 +280,7 @@ class BudgetDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
     companion object {
         const val DB_NAME = "papakopit.db"
-        private const val DB_VERSION = 3
+        private const val DB_VERSION = 4
         private const val KEY_CURRENT_BALANCE = "current_balance"
     }
 }

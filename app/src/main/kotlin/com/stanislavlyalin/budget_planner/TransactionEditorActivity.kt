@@ -2,6 +2,7 @@ package com.stanislavlyalin.budget_planner
 
 import android.app.Activity
 import android.app.DatePickerDialog
+import android.app.TimePickerDialog
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -9,12 +10,14 @@ import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import kotlin.math.roundToInt
 
@@ -24,7 +27,10 @@ class TransactionEditorActivity : Activity() {
     private lateinit var amountInput: EditText
     private lateinit var periodicitySpinner: Spinner
     private lateinit var dateButton: Button
+    private lateinit var reminderCheckBox: CheckBox
+    private lateinit var reminderButton: Button
     private var selectedDate: LocalDate = LocalDate.now()
+    private var selectedReminderAt: LocalDateTime? = null
     private var editingId: Long = 0
     private var editingEndDate: LocalDate? = null
 
@@ -35,6 +41,7 @@ class TransactionEditorActivity : Activity() {
             editingId = source.id
             selectedDate = source.startDate
             editingEndDate = source.endDate
+            selectedReminderAt = source.reminderAt
         }
         setContentView(buildContent(source))
     }
@@ -82,6 +89,24 @@ class TransactionEditorActivity : Activity() {
             }
             addLabeled("Дата начала", dateButton)
 
+            reminderCheckBox = CheckBox(context).apply {
+                text = "Прислать уведомление"
+                isChecked = selectedReminderAt != null
+                setOnCheckedChangeListener { _, checked ->
+                    if (checked && selectedReminderAt == null) {
+                        selectedReminderAt = LocalDateTime.now().plusHours(1).withSecond(0).withNano(0)
+                    }
+                    updateReminderButton()
+                }
+            }
+            addView(reminderCheckBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
+
+            reminderButton = Button(context).apply {
+                setOnClickListener { pickReminderDateTime() }
+            }
+            updateReminderButton()
+            addLabeled("Дата и время напоминания", reminderButton)
+
             addView(Button(context).apply {
                 text = "Сохранить"
                 setOnClickListener { save() }
@@ -119,6 +144,34 @@ class TransactionEditorActivity : Activity() {
         ).show()
     }
 
+    private fun pickReminderDateTime() {
+        val current = selectedReminderAt ?: LocalDateTime.now().plusHours(1).withSecond(0).withNano(0)
+        DatePickerDialog(
+            this,
+            { _, year, month, day ->
+                TimePickerDialog(
+                    this,
+                    { _, hour, minute ->
+                        selectedReminderAt = LocalDateTime.of(year, month + 1, day, hour, minute)
+                        updateReminderButton()
+                    },
+                    current.hour,
+                    current.minute,
+                    true,
+                ).show()
+            },
+            current.year,
+            current.monthValue - 1,
+            current.dayOfMonth,
+        ).show()
+    }
+
+    private fun updateReminderButton() {
+        if (!::reminderButton.isInitialized) return
+        reminderButton.isEnabled = reminderCheckBox.isChecked
+        reminderButton.text = selectedReminderAt?.format(REMINDER_FORMATTER) ?: "Выбрать дату и время"
+    }
+
     private fun save() {
         val name = nameInput.text.toString().trim()
         val amount = amountInput.text.toString().replace(',', '.').toDoubleOrNull()
@@ -130,6 +183,10 @@ class TransactionEditorActivity : Activity() {
             Toast.makeText(this, "Введите положительную сумму", Toast.LENGTH_SHORT).show()
             return
         }
+        if (reminderCheckBox.isChecked && selectedReminderAt?.isAfter(LocalDateTime.now()) != true) {
+            Toast.makeText(this, "Выберите будущее время напоминания", Toast.LENGTH_SHORT).show()
+            return
+        }
 
         val transaction = BudgetTransaction(
             id = editingId,
@@ -139,6 +196,7 @@ class TransactionEditorActivity : Activity() {
             startDate = selectedDate,
             periodicity = Periodicity.values()[periodicitySpinner.selectedItemPosition],
             endDate = editingEndDate,
+            reminderAt = selectedReminderAt.takeIf { reminderCheckBox.isChecked },
         )
         setResult(RESULT_OK, Intent().putTransaction(transaction))
         finish()
@@ -148,6 +206,8 @@ class TransactionEditorActivity : Activity() {
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
 
     companion object {
+        private val REMINDER_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm")
+
         fun intent(context: Context, transaction: BudgetTransaction? = null): Intent {
             return Intent(context, TransactionEditorActivity::class.java).apply {
                 if (transaction != null) putTransaction(transaction)
@@ -167,6 +227,7 @@ private fun Intent.putTransaction(transaction: BudgetTransaction): Intent {
     putExtra("startDate", transaction.startDate.toString())
     putExtra("periodicity", transaction.periodicity.name)
     putExtra("endDate", transaction.endDate?.toString())
+    putExtra("reminderAt", transaction.reminderAt?.toString())
     return this
 }
 
@@ -180,5 +241,6 @@ private fun Intent.getTransactionOrNull(): BudgetTransaction? {
         startDate = LocalDate.parse(getStringExtra("startDate")),
         periodicity = Periodicity.valueOf(getStringExtra("periodicity") ?: Periodicity.NONE.name),
         endDate = getStringExtra("endDate")?.let(LocalDate::parse),
+        reminderAt = getStringExtra("reminderAt")?.let(LocalDateTime::parse),
     )
 }

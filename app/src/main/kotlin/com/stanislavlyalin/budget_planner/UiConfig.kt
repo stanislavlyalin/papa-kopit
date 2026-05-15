@@ -6,6 +6,7 @@ object UiConfig {
     const val REQUEST_ADD = 10
     const val REQUEST_EDIT = 11
     const val REQUEST_IMPORT_DB = 12
+    const val REQUEST_NOTIFICATIONS = 13
 
     const val FEED_EXTENSION_DAYS = 30L
     const val SCROLL_PREFETCH_ROWS = 4
@@ -34,4 +35,3 @@ object UiConfig {
     val income: Int = Color.rgb(34, 139, 80)
     val expense: Int = Color.rgb(211, 47, 47)
 }
-

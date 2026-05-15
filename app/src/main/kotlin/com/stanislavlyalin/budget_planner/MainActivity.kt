@@ -1,11 +1,14 @@
 package com.stanislavlyalin.budget_planner
 
+import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.text.method.DigitsKeyListener
@@ -28,6 +31,7 @@ class MainActivity : Activity() {
     private lateinit var repository: BudgetRepository
     private lateinit var editor: BudgetEditor
     private lateinit var backupService: BackupService
+    private lateinit var reminderScheduler: TransactionReminderScheduler
     private val feedBuilder = FeedBuilder()
 
     private lateinit var feedAdapter: FeedAdapter
@@ -46,8 +50,11 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         attachRepository()
         backupService = DatabaseBackupService(this)
+        reminderScheduler = TransactionReminderScheduler(this)
+        requestNotificationPermissionIfNeeded()
         setContentView(buildContent())
         reloadData()
+        reminderScheduler.rescheduleAll(repository)
     }
 
     override fun onDestroy() {
@@ -64,11 +71,13 @@ class MainActivity : Activity() {
             UiConfig.REQUEST_IMPORT_DB -> importDatabase(data.data)
             UiConfig.REQUEST_ADD -> {
                 repository.insertTransaction(TransactionEditorActivity.readTransaction(data))
+                reminderScheduler.rescheduleAll(repository)
                 reloadData()
             }
             UiConfig.REQUEST_EDIT -> {
                 val occurrence = pendingOccurrence ?: return
                 editor.saveEditedTransaction(occurrence, pendingMode, TransactionEditorActivity.readTransaction(data))
+                reminderScheduler.rescheduleAll(repository)
                 reloadData()
             }
         }
@@ -271,6 +280,7 @@ class MainActivity : Activity() {
         if (entry.groupingPeriod != null) {
             actions += EditAction("Разгруппировать") {
                 repository.deleteGrouping(occurrence.sourceTransactionId)
+                reminderScheduler.rescheduleAll(repository)
                 reloadData()
             }
         } else if (isPeriodicEntry(entry)) {
@@ -290,6 +300,7 @@ class MainActivity : Activity() {
 
     private fun groupOccurrence(occurrence: TransactionOccurrence, period: GroupingPeriod) {
         repository.upsertGrouping(occurrence.sourceTransactionId, period)
+        reminderScheduler.rescheduleAll(repository)
         reloadData()
     }
 
@@ -305,6 +316,7 @@ class MainActivity : Activity() {
             .setTitle("Удалить")
             .setItems(arrayOf("Только эту запись", "Все записи", "Все последующие записи")) { _, which ->
                 editor.deleteOccurrence(occurrence, EditMode.values()[which])
+                reminderScheduler.rescheduleAll(repository)
                 reloadData()
             }
             .show()
@@ -376,6 +388,7 @@ class MainActivity : Activity() {
             repository.close()
             backupService.importDatabase(uri)
             attachRepository()
+            reminderScheduler.rescheduleAll(repository)
             reloadData()
             Toast.makeText(this, "База данных импортирована", Toast.LENGTH_SHORT).show()
         } catch (error: Exception) {
@@ -386,6 +399,15 @@ class MainActivity : Activity() {
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), UiConfig.REQUEST_NOTIFICATIONS)
+        }
+    }
 
     private fun roundedBackground(color: Int, radius: Int): GradientDrawable =
         GradientDrawable().apply {
