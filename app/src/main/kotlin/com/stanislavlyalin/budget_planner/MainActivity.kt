@@ -24,6 +24,7 @@ import android.widget.ListView
 import android.widget.TextView
 import android.widget.Toast
 import java.time.LocalDate
+import java.time.format.DateTimeFormatter
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
@@ -156,7 +157,7 @@ class MainActivity : Activity() {
             divider = null
             setOnItemClickListener { _, _, position, _ -> handleEntryClick(feedAdapter.entries.getOrNull(position)) }
             setOnItemLongClickListener { _, _, position, _ ->
-                feedAdapter.entries.getOrNull(position)?.occurrence?.let(::showDeleteModeDialog)
+                handleEntryLongClick(feedAdapter.entries.getOrNull(position))
                 true
             }
             setOnScrollListener(object : AbsListView.OnScrollListener {
@@ -175,8 +176,19 @@ class MainActivity : Activity() {
         val occurrence = entry?.occurrence
         if (occurrence == null) {
             showCurrentBalanceDialog(entry?.balance ?: 0.0)
-        } else {
+        } else if (isPeriodicEntry(entry)) {
             showEditModeDialog(entry)
+        } else {
+            openEditScreen(occurrence, EditMode.SINGLE)
+        }
+    }
+
+    private fun handleEntryLongClick(entry: FeedEntry?) {
+        val occurrence = entry?.occurrence ?: return
+        if (isPeriodicEntry(entry)) {
+            showDeleteModeDialog(occurrence)
+        } else {
+            showDeleteConfirmationDialog(occurrence, EditMode.ALL)
         }
     }
 
@@ -272,6 +284,8 @@ class MainActivity : Activity() {
 
     private fun buildEditActions(entry: FeedEntry): List<EditAction> {
         val occurrence = entry.occurrence ?: return emptyList()
+        if (!isPeriodicEntry(entry)) return emptyList()
+
         val actions = mutableListOf(
             EditAction("Только эту запись") { openEditScreen(occurrence, EditMode.SINGLE) },
             EditAction("Все записи") { openEditScreen(occurrence, EditMode.ALL) },
@@ -283,7 +297,7 @@ class MainActivity : Activity() {
                 reminderScheduler.rescheduleAll(repository)
                 reloadData()
             }
-        } else if (isPeriodicEntry(entry)) {
+        } else {
             actions += EditAction("Группировать за неделю") { groupOccurrence(occurrence, GroupingPeriod.WEEK) }
             actions += EditAction("Группировать за месяц") { groupOccurrence(occurrence, GroupingPeriod.MONTH) }
             actions += EditAction("Группировать за год") { groupOccurrence(occurrence, GroupingPeriod.YEAR) }
@@ -294,8 +308,15 @@ class MainActivity : Activity() {
     private fun openEditScreen(occurrence: TransactionOccurrence, mode: EditMode) {
         pendingOccurrence = occurrence
         pendingMode = mode
-        val editable = occurrence.transaction.copy(startDate = occurrence.date)
+        val editable = editableTransaction(occurrence, mode)
         startActivityForResult(TransactionEditorActivity.intent(this, editable), UiConfig.REQUEST_EDIT)
+    }
+
+    private fun editableTransaction(occurrence: TransactionOccurrence, mode: EditMode): BudgetTransaction {
+        return when (mode) {
+            EditMode.ALL -> transactions.firstOrNull { it.id == occurrence.sourceTransactionId } ?: occurrence.transaction
+            EditMode.SINGLE, EditMode.SUBSEQUENT -> occurrence.transaction.copy(startDate = occurrence.date)
+        }
     }
 
     private fun groupOccurrence(occurrence: TransactionOccurrence, period: GroupingPeriod) {
@@ -306,20 +327,48 @@ class MainActivity : Activity() {
 
     private fun isPeriodicEntry(entry: FeedEntry): Boolean {
         val occurrence = entry.occurrence ?: return false
-        val original = transactions.firstOrNull { it.id == occurrence.sourceTransactionId }
-        val periodicity = original?.periodicity ?: occurrence.transaction.periodicity
-        return periodicity != Periodicity.NONE
+        return isPeriodicOccurrence(occurrence)
     }
 
     private fun showDeleteModeDialog(occurrence: TransactionOccurrence) {
+        val modes = arrayOf(EditMode.SINGLE, EditMode.ALL, EditMode.SUBSEQUENT)
         AlertDialog.Builder(this)
             .setTitle("Удалить")
             .setItems(arrayOf("Только эту запись", "Все записи", "Все последующие записи")) { _, which ->
-                editor.deleteOccurrence(occurrence, EditMode.values()[which])
+                showDeleteConfirmationDialog(occurrence, modes[which])
+            }
+            .show()
+    }
+
+    private fun showDeleteConfirmationDialog(occurrence: TransactionOccurrence, mode: EditMode) {
+        AlertDialog.Builder(this)
+            .setTitle("Удалить запись?")
+            .setMessage(deleteConfirmationMessage(occurrence, mode))
+            .setPositiveButton("Удалить") { _, _ ->
+                editor.deleteOccurrence(occurrence, mode)
                 reminderScheduler.rescheduleAll(repository)
                 reloadData()
             }
+            .setNegativeButton("Отмена", null)
             .show()
+    }
+
+    private fun deleteConfirmationMessage(occurrence: TransactionOccurrence, mode: EditMode): String {
+        val name = occurrence.transaction.name
+        val date = occurrence.date.format(DATE_FORMATTER)
+        if (!isPeriodicOccurrence(occurrence)) return "Удалить запись \"$name\"?"
+
+        return when (mode) {
+            EditMode.SINGLE -> "Удалить только запись \"$name\" за $date?"
+            EditMode.ALL -> "Удалить все записи \"$name\"?"
+            EditMode.SUBSEQUENT -> "Удалить запись \"$name\" за $date и все последующие?"
+        }
+    }
+
+    private fun isPeriodicOccurrence(occurrence: TransactionOccurrence): Boolean {
+        val original = transactions.firstOrNull { it.id == occurrence.sourceTransactionId }
+        val periodicity = original?.periodicity ?: occurrence.transaction.periodicity
+        return periodicity != Periodicity.NONE
     }
 
     private fun showCurrentBalanceDialog(shownBalance: Double) {
@@ -421,6 +470,10 @@ class MainActivity : Activity() {
         val title: String,
         val run: () -> Unit,
     )
+
+    companion object {
+        private val DATE_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("dd.MM.yyyy")
+    }
 }
 
 private fun EditText.addTextChangedListener(afterTextChanged: (CharSequence) -> Unit) {
