@@ -215,24 +215,42 @@ class BudgetDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         writableDatabase.delete("transaction_groupings", "transaction_id = ?", arrayOf(transactionId.toString()))
     }
 
-    fun getCurrentBalance(): Long? = readableDatabase.query(
+    fun getCurrentBalance(): CurrentBalance? {
+        val amount = getSetting(KEY_CURRENT_BALANCE)?.toLongOrNull() ?: return null
+        val date = getSetting(KEY_CURRENT_BALANCE_DATE)?.let(LocalDate::parse)
+        return CurrentBalance(amount, date)
+    }
+
+    fun setCurrentBalance(balance: Long, date: LocalDate) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            upsertSetting(db, KEY_CURRENT_BALANCE, balance.toString())
+            upsertSetting(db, KEY_CURRENT_BALANCE_DATE, date.toString())
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun getSetting(key: String): String? = readableDatabase.query(
         "app_settings",
         arrayOf("value"),
         "key = ?",
-        arrayOf(KEY_CURRENT_BALANCE),
+        arrayOf(key),
         null,
         null,
         null,
     ).use { cursor ->
-        if (cursor.moveToFirst()) cursor.getString(cursor.getColumnIndexOrThrow("value")).toLongOrNull() else null
+        if (cursor.moveToFirst()) cursor.getString(cursor.getColumnIndexOrThrow("value")) else null
     }
 
-    fun setCurrentBalance(balance: Long) {
+    private fun upsertSetting(db: SQLiteDatabase, key: String, value: String) {
         val values = ContentValues().apply {
-            put("key", KEY_CURRENT_BALANCE)
-            put("value", balance.toString())
+            put("key", key)
+            put("value", value)
         }
-        writableDatabase.insertWithOnConflict(
+        db.insertWithOnConflict(
             "app_settings",
             null,
             values,
@@ -282,5 +300,6 @@ class BudgetDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         const val DB_NAME = "papakopit.db"
         private const val DB_VERSION = 4
         private const val KEY_CURRENT_BALANCE = "current_balance"
+        private const val KEY_CURRENT_BALANCE_DATE = "current_balance_date"
     }
 }

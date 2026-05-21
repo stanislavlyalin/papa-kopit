@@ -40,7 +40,7 @@ class MainActivity : Activity() {
     private var transactions = emptyList<BudgetTransaction>()
     private var overrides = emptyList<OccurrenceOverride>()
     private var groupings = emptyList<TransactionGrouping>()
-    private var currentBalanceOverride: Long? = null
+    private var currentBalance: CurrentBalance? = null
     private var currentEndDate = LocalDate.now().plusDays(UiConfig.FEED_EXTENSION_DAYS)
     private var searchQuery = ""
     private var pendingMode = EditMode.ALL
@@ -241,7 +241,7 @@ class MainActivity : Activity() {
         transactions = repository.getTransactions()
         overrides = repository.getOverrides()
         groupings = repository.getGroupings()
-        currentBalanceOverride = repository.getCurrentBalance()
+        currentBalance = repository.getCurrentBalance()
         rebuildEntries()
     }
 
@@ -251,7 +251,7 @@ class MainActivity : Activity() {
                 transactions = transactions,
                 overrides = overrides,
                 groupings = groupings,
-                currentBalanceOverride = currentBalanceOverride,
+                currentBalance = currentBalance,
                 today = LocalDate.now(),
                 endDate = currentEndDate,
                 searchQuery = searchQuery,
@@ -322,13 +322,13 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun showCurrentBalanceDialog(currentBalance: Double) {
+    private fun showCurrentBalanceDialog(shownBalance: Double) {
         val input = EditText(this).apply {
             hint = UiConfig.BALANCE_PLACEHOLDER
             inputType = InputType.TYPE_CLASS_NUMBER
             keyListener = DigitsKeyListener.getInstance("0123456789")
             setSingleLine(true)
-            setText(currentBalance.roundToLong().takeIf { it > 0 }?.toString().orEmpty())
+            setText(shownBalance.roundToLong().takeIf { it > 0 }?.toString().orEmpty())
             selectAll()
             setPadding(0, dp(6), 0, dp(6))
         }
@@ -351,8 +351,9 @@ class MainActivity : Activity() {
                 if (value == null || value <= 0) {
                     input.error = "Введите целое положительное число"
                 } else {
-                    repository.setCurrentBalance(value)
-                    currentBalanceOverride = value
+                    val today = LocalDate.now()
+                    repository.setCurrentBalance(value, today)
+                    currentBalance = CurrentBalance(value, today)
                     rebuildEntries()
                     dialog.dismiss()
                 }

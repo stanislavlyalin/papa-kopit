@@ -7,13 +7,8 @@ import java.time.temporal.TemporalAdjusters
 class FeedBuilder {
     fun build(request: FeedRequest): List<FeedEntry> {
         val today = request.today
-        val past = OccurrenceCalculator.getOccurrencesInRange(
-            request.transactions,
-            START_DATE,
-            today.minusDays(1),
-            request.overrides,
-        )
-        var balance = request.currentBalanceOverride?.toDouble() ?: past.sumOf { signedAmount(it.transaction) }
+        val past = pastOccurrences(request)
+        var balance = (request.currentBalance?.amount ?: 0L).toDouble() + past.sumOf { signedAmount(it.transaction) }
         val future = OccurrenceCalculator.getOccurrencesInRange(
             request.transactions,
             today,
@@ -32,6 +27,19 @@ class FeedBuilder {
         }
 
         return feed
+    }
+
+    private fun pastOccurrences(request: FeedRequest): List<TransactionOccurrence> {
+        val startDate = request.currentBalance?.date ?: START_DATE
+        val endDate = request.today.minusDays(1)
+        if (endDate.isBefore(startDate)) return emptyList()
+
+        return OccurrenceCalculator.getOccurrencesInRange(
+            request.transactions,
+            startDate,
+            endDate,
+            request.overrides,
+        )
     }
 
     private fun buildFutureEntries(
@@ -110,9 +118,8 @@ data class FeedRequest(
     val transactions: List<BudgetTransaction>,
     val overrides: List<OccurrenceOverride>,
     val groupings: List<TransactionGrouping>,
-    val currentBalanceOverride: Long?,
+    val currentBalance: CurrentBalance?,
     val today: LocalDate,
     val endDate: LocalDate,
     val searchQuery: String,
 )
-

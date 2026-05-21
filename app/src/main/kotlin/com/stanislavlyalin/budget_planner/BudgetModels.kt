@@ -51,6 +51,11 @@ data class TransactionGrouping(
     val period: GroupingPeriod,
 )
 
+data class CurrentBalance(
+    val amount: Long,
+    val date: LocalDate?,
+)
+
 data class FeedEntry(
     val occurrence: TransactionOccurrence?,
     val balance: Double,
