@@ -374,10 +374,10 @@ class MainActivity : Activity() {
     private fun showCurrentBalanceDialog(shownBalance: Double) {
         val input = EditText(this).apply {
             hint = UiConfig.BALANCE_PLACEHOLDER
-            inputType = InputType.TYPE_CLASS_NUMBER
-            keyListener = DigitsKeyListener.getInstance("0123456789")
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED
+            keyListener = DigitsKeyListener.getInstance("0123456789-")
             setSingleLine(true)
-            setText(shownBalance.roundToLong().takeIf { it > 0 }?.toString().orEmpty())
+            setText(shownBalance.roundToLong().toString())
             selectAll()
             setPadding(0, dp(6), 0, dp(6))
         }
@@ -397,8 +397,8 @@ class MainActivity : Activity() {
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val value = input.text.toString().toLongOrNull()
-                if (value == null || value <= 0) {
-                    input.error = "Введите целое положительное число"
+                if (value == null) {
+                    input.error = "Введите целое число"
                 } else {
                     val today = LocalDate.now()
                     repository.setCurrentBalance(value, today)
