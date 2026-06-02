@@ -6,6 +6,7 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
@@ -19,12 +20,16 @@ import android.widget.AbsListView
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
 import android.widget.Toast
+import java.text.NumberFormat
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
@@ -37,18 +42,27 @@ class MainActivity : Activity() {
 
     private lateinit var feedAdapter: FeedAdapter
     private lateinit var searchInput: EditText
+    private lateinit var balanceAmountView: TextView
+    private lateinit var balanceTrendContainer: FrameLayout
+    private lateinit var balanceTrendIcon: ImageView
 
     private var transactions = emptyList<BudgetTransaction>()
     private var overrides = emptyList<OccurrenceOverride>()
     private var groupings = emptyList<TransactionGrouping>()
     private var currentBalance: CurrentBalance? = null
+    private var displayedBalance = 0.0
     private var currentEndDate = LocalDate.now().plusDays(UiConfig.FEED_EXTENSION_DAYS)
     private var searchQuery = ""
     private var pendingMode = EditMode.ALL
     private var pendingOccurrence: TransactionOccurrence? = null
+    private val moneyFormatter = NumberFormat.getNumberInstance(Locale("ru", "RU")).apply {
+        minimumFractionDigits = 0
+        maximumFractionDigits = 0
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureWindow()
         attachRepository()
         backupService = DatabaseBackupService(this)
         reminderScheduler = TransactionReminderScheduler(this)
@@ -92,15 +106,16 @@ class MainActivity : Activity() {
     private fun buildContent(): View {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.WHITE)
+            setBackgroundColor(UiConfig.background)
         }
 
         root.addView(toolbar())
         root.addView(searchField())
-        root.addView(headerRow())
+        root.addView(balanceCard())
         root.addView(listView(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         return FrameLayout(this).apply {
+            setBackgroundColor(UiConfig.background)
             addView(root, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             addView(addButton())
         }
@@ -110,24 +125,24 @@ class MainActivity : Activity() {
         return LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(UiConfig.blue)
-            setPadding(dp(16), 0, dp(8), 0)
+            setBackgroundColor(UiConfig.background)
+            setPadding(dp(UiConfig.SCREEN_PADDING_DP), 0, dp(14), 0)
 
             addView(
                 TextView(context).apply {
                     text = getString(R.string.app_name)
-                    setTextColor(Color.WHITE)
-                    textSize = 20f
+                    setTextColor(UiConfig.text)
+                    textSize = 26f
                     gravity = Gravity.CENTER_VERTICAL
-                    setTypeface(typeface, android.graphics.Typeface.BOLD)
+                    setTypeface(typeface, Typeface.BOLD)
                 },
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f),
             )
-            addView(toolbarIcon(android.R.drawable.ic_menu_share, "Экспорт") { exportDatabase() })
-            addView(toolbarIcon(android.R.drawable.ic_menu_upload, "Импорт") { openDatabaseImport() })
-            addView(toolbarAction("Поиск") {
+            addView(toolbarIcon(R.drawable.ic_search, "Поиск") {
                 searchInput.visibility = if (searchInput.visibility == View.VISIBLE) View.GONE else View.VISIBLE
             })
+            addView(toolbarIcon(R.drawable.ic_upload, "Экспорт") { exportDatabase() })
+            addView(toolbarIcon(R.drawable.ic_download, "Импорт") { openDatabaseImport() })
         }.also {
             it.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(UiConfig.TOOLBAR_HEIGHT_DP))
         }
@@ -138,7 +153,11 @@ class MainActivity : Activity() {
             hint = "Поиск по названию"
             setSingleLine(true)
             visibility = View.GONE
-            setPadding(dp(16), 0, dp(16), 0)
+            setTextColor(UiConfig.text)
+            setHintTextColor(UiConfig.textMuted)
+            textSize = 16f
+            background = roundedBackground(UiConfig.card, dp(16), UiConfig.cardBorder)
+            setPadding(dp(18), 0, dp(18), 0)
             setOnEditorActionListener { _, _, _ -> false }
             addTextChangedListener { value ->
                 searchQuery = value.toString()
@@ -146,7 +165,9 @@ class MainActivity : Activity() {
             }
         }
         return searchInput.apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(UiConfig.SEARCH_HEIGHT_DP))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(UiConfig.SEARCH_HEIGHT_DP)).apply {
+                setMargins(dp(UiConfig.SCREEN_PADDING_DP), 0, dp(UiConfig.SCREEN_PADDING_DP), dp(12))
+            }
         }
     }
 
@@ -155,6 +176,12 @@ class MainActivity : Activity() {
         return ListView(this).apply {
             adapter = feedAdapter
             divider = null
+            dividerHeight = 0
+            cacheColorHint = Color.TRANSPARENT
+            setBackgroundColor(UiConfig.background)
+            setPadding(dp(UiConfig.SCREEN_PADDING_DP), dp(8), dp(UiConfig.SCREEN_PADDING_DP), dp(104))
+            clipToPadding = false
+            isVerticalScrollBarEnabled = false
             setOnItemClickListener { _, _, position, _ -> handleEntryClick(feedAdapter.entries.getOrNull(position)) }
             setOnItemLongClickListener { _, _, position, _ ->
                 handleEntryLongClick(feedAdapter.entries.getOrNull(position))
@@ -192,51 +219,66 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun toolbarAction(title: String, action: () -> Unit): TextView = TextView(this).apply {
-        text = title
-        setTextColor(Color.WHITE)
-        gravity = Gravity.CENTER
-        setPadding(dp(12), 0, dp(12), 0)
-        setOnClickListener { action() }
-    }
-
     private fun toolbarIcon(iconRes: Int, description: String, action: () -> Unit): ImageButton =
         ImageButton(this).apply {
             setImageResource(iconRes)
             contentDescription = description
-            setColorFilter(Color.WHITE)
+            setColorFilter(UiConfig.text)
             background = null
             setPadding(dp(10), dp(10), dp(10), dp(10))
             setOnClickListener { action() }
-            layoutParams = LinearLayout.LayoutParams(dp(44), ViewGroup.LayoutParams.MATCH_PARENT)
+            layoutParams = LinearLayout.LayoutParams(dp(48), ViewGroup.LayoutParams.MATCH_PARENT)
         }
 
-    private fun headerRow(): View = LinearLayout(this).apply {
+    private fun balanceCard(): View = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
-        setBackgroundColor(UiConfig.lightBlue)
-        setPadding(dp(8), 0, dp(8), 0)
-        addHeaderCell("Дата", UiConfig.COLUMN_DATE)
-        addHeaderCell("Название", UiConfig.COLUMN_NAME)
-        addHeaderCell("Сумма", UiConfig.COLUMN_AMOUNT)
-        addHeaderCell("Итог", UiConfig.COLUMN_TOTAL)
-    }.also {
-        it.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(UiConfig.HEADER_HEIGHT_DP))
-    }
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(24), 0, dp(22), 0)
+        background = roundedBackground(UiConfig.card, dp(UiConfig.BALANCE_CARD_RADIUS_DP), UiConfig.cardBorder)
+        elevation = dp(4).toFloat()
+        setOnClickListener { showCurrentBalanceDialog(displayedBalance) }
 
-    private fun LinearLayout.addHeaderCell(title: String, weight: Int) {
-        addView(TextView(context).apply {
-            text = title
+        addView(LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
-            setTextColor(UiConfig.text)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, weight.toFloat()))
+            addView(TextView(context).apply {
+                text = "Текущий баланс"
+                setTextColor(UiConfig.textMuted)
+                textSize = 16f
+                includeFontPadding = false
+                gravity = Gravity.BOTTOM
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(22)))
+            balanceAmountView = TextView(context).apply {
+                setTextColor(UiConfig.text)
+                textSize = 19f
+                includeFontPadding = false
+                gravity = Gravity.TOP
+                setTypeface(typeface, Typeface.BOLD)
+            }
+            addView(balanceAmountView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(24)))
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+
+        balanceTrendContainer = FrameLayout(context).apply {
+            background = roundedBackground(UiConfig.expenseSoft, dp(18))
+            balanceTrendIcon = ImageView(context).apply {
+                setImageResource(R.drawable.ic_trend_down)
+                setColorFilter(UiConfig.expense)
+            }
+            addView(balanceTrendIcon, FrameLayout.LayoutParams(dp(26), dp(26), Gravity.CENTER))
+        }
+        addView(balanceTrendContainer, LinearLayout.LayoutParams(dp(64), dp(46)))
+        updateBalanceCard(0.0)
+    }.also {
+        it.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(UiConfig.BALANCE_CARD_HEIGHT_DP)).apply {
+            setMargins(dp(UiConfig.SCREEN_PADDING_DP), 0, dp(UiConfig.SCREEN_PADDING_DP), dp(16))
+        }
     }
 
-    private fun addButton(): View = TextView(this).apply {
-        text = "+"
-        textSize = 30f
-        gravity = Gravity.CENTER
-        setTextColor(Color.WHITE)
+    private fun addButton(): View = ImageButton(this).apply {
+        setImageResource(R.drawable.ic_plus)
+        contentDescription = "Добавить запись"
+        setColorFilter(Color.WHITE)
+        scaleType = ImageView.ScaleType.CENTER
         background = roundedBackground(UiConfig.blue, dp(UiConfig.FAB_RADIUS_DP))
         elevation = dp(6).toFloat()
         setOnClickListener {
@@ -258,7 +300,7 @@ class MainActivity : Activity() {
     }
 
     private fun rebuildEntries() {
-        feedAdapter.entries = feedBuilder.build(
+        val entries = feedBuilder.build(
             FeedRequest(
                 transactions = transactions,
                 overrides = overrides,
@@ -269,6 +311,9 @@ class MainActivity : Activity() {
                 searchQuery = searchQuery,
             ),
         )
+        displayedBalance = entries.firstOrNull { it.occurrence == null }?.balance ?: 0.0
+        updateBalanceCard(displayedBalance)
+        feedAdapter.entries = entries.filter { it.occurrence != null }
     }
 
     private fun showEditModeDialog(entry: FeedEntry) {
@@ -450,6 +495,13 @@ class MainActivity : Activity() {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
 
+    private fun configureWindow() {
+        window.statusBarColor = UiConfig.background
+        window.navigationBarColor = UiConfig.background
+        window.decorView.systemUiVisibility =
+            View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+    }
+
     private fun requestNotificationPermissionIfNeeded() {
         if (
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -459,11 +511,36 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun roundedBackground(color: Int, radius: Int): GradientDrawable =
+    private fun updateBalanceCard(balance: Double) {
+        if (!::balanceAmountView.isInitialized) return
+        val color = if (balance >= 0) UiConfig.income else UiConfig.expense
+        val softColor = if (balance >= 0) UiConfig.incomeSoft else UiConfig.expenseSoft
+        val icon = if (balance >= 0) R.drawable.ic_trend_up else R.drawable.ic_trend_down
+        balanceAmountView.text = formatMoney(balance)
+        balanceAmountView.setTextColor(color)
+        balanceTrendContainer.background = roundedBackground(softColor, dp(18))
+        balanceTrendIcon.setImageResource(icon)
+        balanceTrendIcon.setColorFilter(color)
+    }
+
+    private fun formatMoney(value: Double, showPlus: Boolean = false): String {
+        val rounded = value.roundToLong()
+        val prefix = when {
+            rounded < 0 -> "-"
+            showPlus && rounded > 0 -> "+"
+            else -> ""
+        }
+        return "$prefix${moneyFormatter.format(abs(rounded))} ₽"
+    }
+
+    private fun roundedBackground(color: Int, radius: Int, strokeColor: Int? = null): GradientDrawable =
         GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             setColor(color)
             cornerRadius = radius.toFloat()
+            if (strokeColor != null) {
+                setStroke(dp(1), strokeColor)
+            }
         }
 
     private data class EditAction(

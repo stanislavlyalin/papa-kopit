@@ -1,17 +1,22 @@
 package com.stanislavlyalin.budget_planner
 
 import android.content.Context
-import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.AbsListView
 import android.widget.BaseAdapter
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import java.text.NumberFormat
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 class FeedAdapter(private val context: Context) : BaseAdapter() {
     var entries: List<FeedEntry> = emptyList()
@@ -22,8 +27,8 @@ class FeedAdapter(private val context: Context) : BaseAdapter() {
 
     private val dateFormatter = DateTimeFormatter.ofPattern("dd.MM.yyyy")
     private val moneyFormatter = NumberFormat.getNumberInstance(Locale("ru", "RU")).apply {
-        minimumFractionDigits = 2
-        maximumFractionDigits = 2
+        minimumFractionDigits = 0
+        maximumFractionDigits = 0
     }
 
     override fun getCount(): Int = entries.size
@@ -31,47 +36,97 @@ class FeedAdapter(private val context: Context) : BaseAdapter() {
     override fun getItemId(position: Int): Long = position.toLong()
 
     override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
-        val row = (convertView as? LinearLayout) ?: LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8), 0, dp(8), 0)
+        val container = (convertView as? FrameLayout) ?: FrameLayout(context).apply {
+            setPadding(0, dp(UiConfig.ROW_CARD_VERTICAL_MARGIN_DP), 0, dp(UiConfig.ROW_CARD_VERTICAL_MARGIN_DP))
+            clipToPadding = false
+            layoutParams = AbsListView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(UiConfig.ROW_CARD_HEIGHT_DP))
         }
-        row.removeAllViews()
+        container.removeAllViews()
 
         val entry = getItem(position)
         val occurrence = entry.occurrence
-        if (occurrence == null) {
-            row.setBackgroundColor(Color.WHITE)
-            row.addCell("На текущий момент", UiConfig.COLUMN_BALANCE_LABEL, true)
-            row.addCell("", UiConfig.COLUMN_AMOUNT)
-            row.addCell(moneyFormatter.format(entry.balance), UiConfig.COLUMN_TOTAL, true, balanceColor(entry.balance))
-        } else {
-            val transaction = occurrence.transaction
-            row.setBackgroundColor(if (position % 2 == 0) Color.WHITE else UiConfig.stripeBlue)
-            val prefix = if (entry.groupingPeriod != null) "${UiConfig.GROUP_PREFIX} " else ""
-            row.addCell(dateFormatter.format(occurrence.date), UiConfig.COLUMN_DATE)
-            row.addCell("$prefix${transaction.name}", UiConfig.COLUMN_NAME)
-            row.addCell(moneyFormatter.format(transaction.amount), UiConfig.COLUMN_AMOUNT, textColor = amountColor(transaction.type))
-            row.addCell(moneyFormatter.format(entry.balance), UiConfig.COLUMN_TOTAL, textColor = balanceColor(entry.balance))
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), 0, dp(14), 0)
+            background = roundedBackground(UiConfig.card, dp(UiConfig.ROW_CARD_RADIUS_DP), UiConfig.cardBorder)
+            elevation = dp(1).toFloat()
         }
 
-        return row
+        if (occurrence == null) {
+            card.addTitleColumn("Сегодня", "Текущий баланс")
+            card.addAmountColumn("", formatMoney(entry.balance), UiConfig.text, balanceColor(entry.balance))
+        } else {
+            val transaction = occurrence.transaction
+            val prefix = if (entry.groupingPeriod != null) "${UiConfig.GROUP_PREFIX} " else ""
+            val signedAmount = signedAmount(transaction)
+            card.addTitleColumn(dateFormatter.format(occurrence.date), "$prefix${transaction.name}")
+            card.addAmountColumn(
+                formatMoney(signedAmount, showPlus = true),
+                formatMoney(entry.balance),
+                amountColor(transaction.type),
+                balanceColor(entry.balance),
+            )
+        }
+
+        container.addView(card, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        return container
     }
 
-    private fun LinearLayout.addCell(
-        value: String,
-        weight: Int,
-        bold: Boolean = false,
-        textColor: Int = UiConfig.text,
+    private fun LinearLayout.addTitleColumn(
+        date: String,
+        title: String,
     ) {
-        addView(TextView(context).apply {
-            text = value
+        addView(LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
-            setTextColor(textColor)
-            textSize = 14f
-            maxLines = 2
-            if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)
-        }, LinearLayout.LayoutParams(0, dp(UiConfig.ROW_HEIGHT_DP), weight.toFloat()))
+            addView(TextView(context).apply {
+                text = date
+                setTextColor(UiConfig.textMuted)
+                textSize = 14f
+                includeFontPadding = false
+                gravity = Gravity.BOTTOM
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(20)))
+            addView(TextView(context).apply {
+                text = title
+                setTextColor(UiConfig.text)
+                textSize = 18f
+                maxLines = 2
+                includeFontPadding = false
+                gravity = Gravity.TOP
+                setTypeface(typeface, Typeface.BOLD)
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(30)))
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+    }
+
+    private fun LinearLayout.addAmountColumn(
+        amount: String,
+        balance: String,
+        amountColor: Int,
+        balanceColor: Int,
+    ) {
+        addView(LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL or Gravity.END
+            addView(TextView(context).apply {
+                text = amount
+                gravity = Gravity.END
+                setTextColor(amountColor)
+                textSize = 17f
+                maxLines = 1
+                includeFontPadding = false
+                setTypeface(typeface, Typeface.BOLD)
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(24)))
+            addView(TextView(context).apply {
+                text = balance
+                gravity = Gravity.END
+                setTextColor(balanceColor)
+                textSize = 16f
+                maxLines = 1
+                includeFontPadding = false
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(24)))
+        }, LinearLayout.LayoutParams(dp(116), ViewGroup.LayoutParams.MATCH_PARENT))
     }
 
     private fun amountColor(type: TransactionType): Int =
@@ -80,6 +135,28 @@ class FeedAdapter(private val context: Context) : BaseAdapter() {
     private fun balanceColor(balance: Double): Int =
         if (balance >= 0) UiConfig.income else UiConfig.expense
 
+    private fun signedAmount(transaction: BudgetTransaction): Double =
+        if (transaction.type == TransactionType.INCOME) transaction.amount else -transaction.amount
+
+    private fun formatMoney(value: Double, showPlus: Boolean = false): String {
+        val rounded = value.roundToLong()
+        val prefix = when {
+            rounded < 0 -> "-"
+            showPlus && rounded > 0 -> "+"
+            else -> ""
+        }
+        return "$prefix${moneyFormatter.format(abs(rounded))} ₽"
+    }
+
+    private fun roundedBackground(color: Int, radius: Int, strokeColor: Int? = null): GradientDrawable =
+        GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(color)
+            cornerRadius = radius.toFloat()
+            if (strokeColor != null) {
+                setStroke(dp(1), strokeColor)
+            }
+        }
+
     private fun dp(value: Int): Int = (value * context.resources.displayMetrics.density).roundToInt()
 }
-
